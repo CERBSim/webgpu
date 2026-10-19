@@ -194,6 +194,19 @@ class Labels(Renderer):
             overlay_data = np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float32)
         self._overlay_buf = uniform_from_array(overlay_data, label="overlay_uni", reuse=self._overlay_buf)
 
+    def render_opaque(self, options: RenderOptions) -> None:
+        pass
+
+    def get_export_descriptor(self, options, buffer_registry):
+        desc = super().get_export_descriptor(options, buffer_registry)
+        desc.pass_type = "transparent"
+        desc.depth_write = False
+        desc.blend = "premultiplied"
+        return desc
+
+    def get_export_transparent_twin(self, desc):
+        return None
+
     def get_shader_code(self):
         return read_shader_file("text.wgsl")
 
