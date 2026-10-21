@@ -421,7 +421,7 @@ class Camera:
         self._is_rotating = False
 
     def _on_wheel(self, ev):
-        self.transform.scale(1 - ev["deltaY"] / 1000, self.transform._center)
+        self.transform.scale(min(max(1 - ev["deltaY"] / 1000, 0.5), 2), self.transform._center)
         self._notify_observers()
         if hasattr(ev, "preventDefault"):
             ev.preventDefault()

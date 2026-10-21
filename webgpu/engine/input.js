@@ -240,7 +240,7 @@ class InputHandler {
       return;
     }
     const t = this.camera.transform;
-    t.scale(1 - ev.deltaY / 1000, t._center);
+    t.scale(Math.min(Math.max(1 - ev.deltaY / 1000, 0.5), 2), t._center);
     this.camera._notify();
     this.onRender();
   }
