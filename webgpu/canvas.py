@@ -259,6 +259,9 @@ class Canvas:
         self.target_texture = None
         Canvas._owner_count += 1
         self._owner = f"{os.getpid()}-{Canvas._owner_count}"
+        from . import utils
+
+        utils._canvases.add(self)
 
         self._on_resize_callbacks = []
         self._on_update_html_canvas = []
@@ -308,6 +311,15 @@ class Canvas:
         disconnect = getattr(self._intersection_observer, "disconnect", None)
         if callable(disconnect):
             disconnect()
+
+    def _recover_device(self):
+        """Switch to the new device after a device loss: configure the html
+        canvas again (textures follow with the resize)."""
+        from . import utils
+
+        self.device = utils.get_device()
+        if self.canvas is not None and self._owns_html_canvas():
+            self.update_html_canvas(self.canvas)
 
     def _owns_html_canvas(self):
         """False if another Canvas configured the html canvas since (a view

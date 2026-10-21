@@ -209,6 +209,9 @@ class Scene:
 
     def init(self, canvas):
         """Attach the scene to a canvas and initialize GPU resources and event handlers."""
+        from . import utils
+
+        utils._scenes.add(self)
         self.canvas = canvas
         self.input_handler.set_canvas(canvas.canvas)
         self.options.set_canvas(canvas)
@@ -280,6 +283,32 @@ class Scene:
                 eng.dispose()
             except Exception:
                 pass
+
+    def _recover_device(self):
+        """Rebuild all renderers on the new device after a device loss (their
+        GPU objects were dropped, see utils.reset_gpu_state), as init() does.
+        The JS engine is installed again by the resize of the canvas."""
+        if self.canvas is None or self._render_mutex is None:
+            return
+        with self._render_mutex:
+            self.options.timestamp = time.time()
+            self.options.update_buffers()
+            for obj in self.render_objects:
+                if not obj.active:
+                    continue
+                try:
+                    obj._update_and_create_render_pipeline(self.options)
+                except Exception as e:
+                    print(f"Warning: failed to rebuild renderer {type(obj).__name__}: {e}")
+            # the canvas still holds the lost device, it is recovered afterwards
+            from .utils import get_device
+
+            self._select_buffer = get_device().createBuffer(
+                size=4 * 4,
+                usage=BufferUsage.COPY_DST | BufferUsage.MAP_READ,
+                label="select",
+            )
+            self._select_buffer_valid = False
 
     def reconnect(self, canvas):
         """Re-attach a previously initialized scene to a (new) canvas.

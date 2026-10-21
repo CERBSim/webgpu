@@ -187,6 +187,7 @@ class Font:
         self._update()
 
     def get_bindings(self):
+        self.atlas.update()  # (re)creates the texture if missing, e.g. after a device loss
         return [
             TextureBinding(Binding.FONT_TEXTURE, self.atlas.texture, dim=2),
             SamplerBinding(Binding.FONT_SAMPLER, self.atlas.texture_sampler),

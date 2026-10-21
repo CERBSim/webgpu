@@ -1,6 +1,8 @@
 import base64
 import functools
+import os
 import time
+import weakref
 import zlib
 from pathlib import Path
 
@@ -65,6 +67,115 @@ _device_lost_proxy = None
 # gets objects of a lost one.
 device_generation = 0
 
+# Everything that holds GPU objects and can recreate them through its update():
+# renderers, data objects, canvases and scenes. Used to recover a lost device.
+_gpu_owners = weakref.WeakSet()
+_canvases = weakref.WeakSet()
+_scenes = weakref.WeakSet()
+
+
+def register_gpu_owner(obj):
+    """Register an object whose GPU objects are (re)created in its update().
+    After a device loss, its GPU attributes are dropped and it is marked for
+    update, see reset_gpu_state. Renderers register themselves."""
+    _gpu_owners.add(obj)
+
+
+def _is_gpu_object(value) -> bool:
+    from .webgpu_api import BaseWebGPUHandle
+
+    if isinstance(value, BaseWebGPUHandle):
+        return True
+    t = type(value)
+    if not (t.__name__ in ("Proxy", "JsProxy") or t.__module__.startswith(("webgpu.link", "pyodide"))):
+        return False
+    try:
+        return str(value.constructor.name).startswith("GPU")
+    except Exception:
+        return False
+
+
+_GPU_PACKAGES = ("webgpu", "ngsolve_webgpu")
+
+
+def _reset_gpu_attributes(obj, visited):
+    """Drop GPU objects in the attributes of obj and of the webgpu objects it
+    holds (bindings, region visibility, ...)."""
+    if id(obj) in visited or not hasattr(obj, "__dict__"):
+        return
+    visited.add(id(obj))
+    for key, value in list(vars(obj).items()):
+        if _is_gpu_object(value):
+            setattr(obj, key, None)
+        elif isinstance(value, (list, tuple)):
+            if any(_is_gpu_object(v) for v in value):
+                setattr(obj, key, type(value)())
+            else:
+                for v in value:
+                    _reset_nested(v, visited)
+        elif isinstance(value, dict):
+            if any(_is_gpu_object(v) for v in value.values()):
+                setattr(obj, key, {})
+            else:
+                for v in value.values():
+                    _reset_nested(v, visited)
+        else:
+            _reset_nested(value, visited)
+    if hasattr(obj, "_gpu_dirty"):
+        obj._gpu_dirty = True
+    if hasattr(obj, "_last_bindings"):
+        obj._last_bindings = []
+
+
+def _reset_nested(value, visited):
+    from .canvas import Canvas
+    from .renderer import BaseRenderer
+
+    module = type(value).__module__ or ""
+    if module.split(".")[0] not in _GPU_PACKAGES:
+        return
+    if isinstance(value, (Canvas, BaseRenderer)) or type(value).__name__ == "Scene":
+        return  # recovered on their own
+    _reset_gpu_attributes(value, visited)
+
+
+def reset_gpu_state(obj, visited=None):
+    """Drop the GPU objects of obj (attributes holding buffers, textures,
+    pipelines, bind groups, ... and containers of them, also in the webgpu
+    helper objects it holds) and mark it for update, so that its update()
+    creates them again on the current device. An object can define
+    reset_gpu() to do this itself."""
+    custom = getattr(obj, "reset_gpu", None)
+    if callable(custom):
+        custom()
+        return
+    _reset_gpu_attributes(obj, set() if visited is None else visited)
+    if hasattr(obj, "set_needs_update"):
+        obj.set_needs_update()
+
+
+def _recover_gpu_objects():
+    """After a device loss: every registered object rebuilds its GPU objects
+    on a new device through its usual update path."""
+    visited = set()
+    for owner in list(_gpu_owners):
+        try:
+            reset_gpu_state(owner, visited)
+        except Exception as e:
+            print(f"warning: could not reset {type(owner).__name__}: {e}")
+    # Scenes rebuild their renderers first: configuring a canvas again resizes
+    # it, and the resize installs the scene's JS engine on the renderers.
+    for scene in list(_scenes):
+        try:
+            scene._recover_device()
+        except Exception as e:
+            print(f"warning: could not recover a scene: {e}")
+    for canvas in list(_canvases):
+        try:
+            canvas._recover_device()
+        except Exception as e:
+            print(f"warning: could not recover a canvas: {e}")
+
 _POWER_PREFERENCES = ("high-performance", "low-power")
 
 
@@ -121,6 +232,8 @@ def _device_lost(device, info):
     except Exception:
         reason, message = "unknown", ""
     print(f"warning: WebGPU device lost ({reason}): {message}")
+    if not os.environ.get("WEBGPU_NO_RECOVERY"):
+        _recover_gpu_objects()
     for handler in list(_device_lost_handlers):
         try:
             handler(reason, message)

@@ -239,6 +239,9 @@ class BaseRenderer:
         self._active = True
         self._have_pipeline = False
         self.gpu_objects = GPUObjects()
+        from . import utils
+
+        utils.register_gpu_owner(self)
 
     def get_bounding_box(self) -> tuple[list[float], list[float]] | None:
         return None
