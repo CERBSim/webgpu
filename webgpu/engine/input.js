@@ -162,6 +162,9 @@ class InputHandler {
 
   _onPointerDown(ev) {
     ev.preventDefault();
+    // if there is an active field (input) deactivate it by blur (else scroll or so afterwards changes it)
+    const active = document.activeElement;
+    if (active && active !== document.body && active.blur) active.blur();
     this._downButton = ev.button;
     this._downX = ev.clientX;
     this._downY = ev.clientY;
