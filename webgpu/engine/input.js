@@ -166,6 +166,7 @@ class InputHandler {
     const active = document.activeElement;
     if (active && active !== document.body && active.blur) active.blur();
     this._downButton = ev.button;
+    this._pressed = true;
     this._downX = ev.clientX;
     this._downY = ev.clientY;
     this._moved = false;
@@ -186,8 +187,12 @@ class InputHandler {
     // Apply any pending coalesced drag before the gesture ends, so the final
     // pointer position isn't dropped.
     this._flushMove();
-    // A press with no movement is a click; camera gestures set _moved.
-    if (this._eventSink && !this._moved && ev.button === this._downButton) {
+    // A press with no movement is a click; camera gestures set _moved. A
+    // release without a press here (pressed on an overlay that went away
+    // meanwhile, e.g. a menu) is not a click on the view.
+    const pressed = this._pressed;
+    this._pressed = false;
+    if (this._eventSink && pressed && !this._moved && ev.button === this._downButton) {
       this._forward('click', ev);
     }
     if (wasGesture && this._moved && this.onGestureEnd) {
