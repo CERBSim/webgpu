@@ -431,6 +431,7 @@ class Canvas:
             if width == 0 or height == 0:
                 self.height = 0
                 self.width = 0
+                self._resize_gen = getattr(self, "_resize_gen", 0) + 1
                 self.destroy_textures()
                 return False
 
@@ -439,53 +440,60 @@ class Canvas:
 
             self.dpr = dpr
             device = self.device
+            # Every create call is a round trip to js, which lets other events
+            # (another resize, a device reset) run in between; build the new
+            # set in locals and swap it in at once.
+            self._resize_gen = gen = getattr(self, "_resize_gen", 0) + 1
 
-            self.destroy_textures()
-
-            self.target_texture = device.createTexture(
+            target = device.createTexture(
                 size=[width, height, 1],
                 sampleCount=1,
                 format=self.format,
                 usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
                 label="target",
             )
+            multisample = None
             if self.multisample.count > 1:
-                self.multisample_texture = device.createTexture(
+                multisample = device.createTexture(
                     size=[width, height, 1],
                     sampleCount=self.multisample.count,
                     format=self.format,
                     usage=TextureUsage.RENDER_ATTACHMENT,
                     label="multisample",
                 )
-                self.multisample_texture_view = self.multisample_texture.createView()
-            else:
-                self.multisample_texture_view = None
-
-            self.depth_texture = device.createTexture(
+            depth = device.createTexture(
                 size=[width, height, 1],
                 format=self.depth_format,
                 usage=TextureUsage.RENDER_ATTACHMENT,
                 label="depth_texture",
                 sampleCount=self.multisample.count,
             )
-            self.depth_texture_view = self.depth_texture.createView()
-
-            self.target_texture_view = self.target_texture.createView()
-
-            self.select_texture = device.createTexture(
+            select = device.createTexture(
                 size=[width, height, 1],
                 format=self.select_format,
                 usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
                 label="select",
             )
-            self.select_depth_texture = device.createTexture(
+            select_depth = device.createTexture(
                 size=[width, height, 1],
                 format=self.depth_format,
                 usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
                 label="select_depth",
             )
-            self.select_texture_view = self.select_texture.createView()
-            self.select_depth_texture_view = self.select_depth_texture.createView()
+            textures = (target, multisample, depth, select, select_depth)
+            views = [t.createView() if t is not None else None for t in textures]
+            if self._resize_gen != gen:
+                # a newer resize ran meanwhile and installed its own set
+                for t in textures:
+                    if t is not None:
+                        t.destroy()
+                return False
+
+            self.destroy_textures()
+            (self.target_texture, self.multisample_texture, self.depth_texture,
+             self.select_texture, self.select_depth_texture) = textures
+            (self.target_texture_view, self.multisample_texture_view, self.depth_texture_view,
+             self.select_texture_view, self.select_depth_texture_view) = views
 
             self.width = width
             self.height = height
