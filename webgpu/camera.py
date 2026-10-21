@@ -301,7 +301,7 @@ class Camera:
         """Remove a previously registered observer callback."""
         with self._observers_lock:
             old_len = len(self._observers)
-            self._observers = [cb for cb in self._observers if cb is not callback]
+            self._observers = [cb for cb in self._observers if cb != callback]
 
     def _notify_observers(self):
         """Notify all registered observers that the transform has changed."""
