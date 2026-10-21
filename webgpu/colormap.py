@@ -78,9 +78,7 @@ def _clean_autoscale_range(minval, maxval):
         return value - eps, value + eps
 
     # Round near-zero values relative to the range
-    # If a boundary is less than 1e-8 of the range away from zero,
-    # it's likely a floating-point artifact and should be snapped to zero.
-    threshold = abs(range_size) * 1e-8
+    threshold = abs(range_size) * 1e-6
 
     if abs(minval) < threshold:
         minval = 0.0
