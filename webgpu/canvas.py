@@ -252,9 +252,13 @@ class Canvas:
     _on_resize_callbacks: list[Callable]
     _on_update_html_canvas: list[Callable]
 
+    _owner_count = 0
+
     def __init__(self, device, canvas, multisample_count=4):
         self._update_mutex = Lock()
         self.target_texture = None
+        Canvas._owner_count += 1
+        self._owner = f"{os.getpid()}-{Canvas._owner_count}"
 
         self._on_resize_callbacks = []
         self._on_update_html_canvas = []
@@ -305,13 +309,22 @@ class Canvas:
         if callable(disconnect):
             disconnect()
 
+    def _owns_html_canvas(self):
+        """False if another Canvas configured the html canvas since (a view
+        replacing this one may reuse the element): its context is not ours to
+        unconfigure."""
+        try:
+            return self.canvas is None or self.canvas._webgpuOwner == self._owner
+        except Exception:
+            return True
+
     def update_html_canvas(self, html_canvas):
         """Reconfigure the canvas with the current HTML canvas element. This is necessary when the HTML canvas element changes, disappears (e.g. when switching a tab) and appears again."""
 
         self.width = self.height = 0  # disable rendering until resize is called
 
         with self._update_mutex:
-            if self.context is not None:
+            if self.context is not None and self._owns_html_canvas():
                 self.context.unconfigure()
 
             self.canvas = html_canvas
@@ -342,6 +355,10 @@ class Canvas:
                         "usage": TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_DST | TextureUsage.COPY_SRC,
                     }
                 )
+                try:
+                    html_canvas._webgpuOwner = self._owner
+                except Exception:
+                    pass
 
             def on_resize(*args):
                 self.resize()
