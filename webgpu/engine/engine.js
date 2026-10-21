@@ -1601,14 +1601,22 @@ class RenderEngine {
     if (this.width === 0 || this.height === 0) return;
     if (this._updating) return;
 
+    const target = captureTarget || (this._headless ? this._ensureCaptureTexture() : null);
+    let canvasTexture = target;
+    if (!canvasTexture) {
+      // the context may be unconfigured by now (view unmounted, device reset)
+      try {
+        canvasTexture = this.context.getCurrentTexture();
+      } catch (e) {
+        return;
+      }
+    }
+
     const device = this.device;
     const encoder = device.createCommandEncoder();
 
     // Run compute passes
     this.computeDAG.execute(device, encoder, this.buffers);
-
-    const target = captureTarget || (this._headless ? this._ensureCaptureTexture() : null);
-    const canvasTexture = target || this.context.getCurrentTexture();
 
     // Reconcile our MSAA/depth attachments to the ACTUAL swapchain size. The
     // canvas backing store (which getCurrentTexture() follows) is also resized by
