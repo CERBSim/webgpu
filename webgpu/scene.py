@@ -942,10 +942,9 @@ class Scene:
         html_canvas = self.canvas.canvas
         if html_canvas is None:
             return
-        # Check if canvas has layout (display:none → offsetWidth/Height = 0)
+        # Hidden canvas (display:none → offsetWidth/Height = 0): the camera is
+        # pushed when it gets visible again
         if not html_canvas.offsetWidth or not html_canvas.offsetHeight:
-            self.options.camera.unregister_callbacks(self.input_handler)
-            self.options.camera.unregister_observer(self._on_camera_changed)
             return
 
         if self._js_engine is not None:
@@ -1066,6 +1065,8 @@ class Scene:
             camera.register_observer(self._on_camera_changed)
             self._wire_input(camera)
             self.options.update_buffers()
+            if self._js_engine is not None:
+                self._on_camera_changed()
             self.render()
         else:
             camera.unregister_callbacks(self.input_handler)
