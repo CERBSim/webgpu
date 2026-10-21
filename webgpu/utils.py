@@ -57,6 +57,13 @@ _device: Device = None
 _device_unavailable_handler = None
 # Set when no device can be created: reported once, later calls fail quietly.
 _device_failure = None
+# After a device loss the browser restarts its GPU process, which takes a while.
+_LOST_DEVICE_RETRIES = 6
+_device_lost_handlers = []
+_device_lost_proxy = None
+# Counts lost devices: GPU objects remember it, so that a new device never
+# gets objects of a lost one.
+device_generation = 0
 
 _POWER_PREFERENCES = ("high-performance", "low-power")
 
@@ -78,6 +85,14 @@ def _device_unavailable(message):
     raise DeviceUnavailableError(_device_failure)
 
 
+def _sleep(seconds):
+    sleep = getattr(platform.js, "webgpuSleep", None)
+    if sleep is not None:
+        sleep(int(seconds * 1000))
+    else:
+        time.sleep(seconds)
+
+
 def set_device_unavailable_handler(handler):
     """Register ``handler(attempt, error) -> bool``, called by
     ``init_device_sync`` when no WebGPU device can be created. Returning True
@@ -85,6 +100,32 @@ def set_device_unavailable_handler(handler):
     """
     global _device_unavailable_handler
     _device_unavailable_handler = handler
+
+
+def on_device_lost(handler):
+    """Register ``handler(reason, message)``, called when the global device is
+    lost (driver reset, out of GPU memory, ...). The device is dropped first,
+    so views created in the handler get a new one."""
+    _device_lost_handlers.append(handler)
+
+
+def _device_lost(device, info):
+    global _device, device_generation
+    with _lock_init_device:
+        if _device is not device:
+            return  # an older device, already replaced
+        _device = None
+        device_generation += 1
+    try:
+        reason, message = str(info.reason), str(info.message)
+    except Exception:
+        reason, message = "unknown", ""
+    print(f"warning: WebGPU device lost ({reason}): {message}")
+    for handler in list(_device_lost_handlers):
+        try:
+            handler(reason, message)
+        except Exception as e:
+            print(f"warning: device lost handler failed: {e}")
 
 
 def ensure_engine_js():
@@ -130,8 +171,12 @@ def init_device_sync(canvas=None):
         if _device_failure is not None:
             raise DeviceUnavailableError(_device_failure)
 
+        lost = device_generation > 0
+        lost_message = ("The graphics device was lost (GPU driver reset or out of "
+                        "memory) and could not be restored. Please reload the page.")
         if not platform.js.navigator.gpu:
-            _device_unavailable("WebGPU is not supported by this browser.")
+            _device_unavailable(lost_message if lost else
+                                "WebGPU is not supported by this browser.")
 
         import os
 
@@ -154,11 +199,16 @@ def init_device_sync(canvas=None):
                 break
             except Exception as e:
                 print(f"warning: WebGPU device selection failed: {e}")
+                if lost and attempt < _LOST_DEVICE_RETRIES:
+                    attempt += 1
+                    _sleep(min(attempt, 3))
+                    continue
                 handler = _device_unavailable_handler
-                if handler is not None and handler(attempt, e):
+                if not lost and handler is not None and handler(attempt, e):
                     attempt += 1
                     continue
-                _device_unavailable("WebGPU is not available: no working graphics "
+                _device_unavailable(lost_message if lost else
+                                    "WebGPU is not available: no working graphics "
                                     "adapter was found.")
 
         for message in selected.messages:
@@ -167,9 +217,18 @@ def init_device_sync(canvas=None):
             print("warning: no adapter could be verified, "
                   f"using '{selected.powerPreference}' anyway")
 
-        _device = Device(selected.device)
-        platform.js.console.log("device limits\n", _device.limits)
-        return _device
+        global _device_lost_proxy
+        device = _device = Device(selected.device)
+        _device_lost_proxy = platform.create_proxy(lambda info: _device_lost(device, info), True)
+        lost = selected.device.lost
+        # then() returns a promise that only settles when the device is lost:
+        # over the link, don't wait for it (that would hold the lock forever).
+        if hasattr(lost, "_call_method_ignore_return"):
+            lost._call_method_ignore_return("then", [_device_lost_proxy])
+        else:
+            lost.then(_device_lost_proxy)
+        platform.js.console.log("device limits\n", device.limits)
+        return device
 
 
 def device_available() -> bool:
@@ -574,6 +633,8 @@ def create_buffer(
 ) -> Buffer:
     device = get_device()
 
+    if reuse is not None and getattr(reuse, "_generation", device_generation) != device_generation:
+        reuse = None  # a buffer of a lost device
     if reuse is not None and reuse.size >= size:
         reuse._used_size = size
         return reuse
@@ -593,6 +654,8 @@ def buffer_from_array(
 ) -> Buffer:
 
     device = get_device()
+    if reuse is not None and getattr(reuse, "_generation", device_generation) != device_generation:
+        reuse = None  # a buffer of a lost device
 
     if not isinstance(data, bytes):
         data = data.tobytes()

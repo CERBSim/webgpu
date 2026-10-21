@@ -1933,6 +1933,7 @@ if (typeof globalThis !== 'undefined') {
   globalThis.webgpuSetLowPower = webgpuSetLowPower;
   globalThis.webgpuSetHighPerformance = webgpuSetHighPerformance;
   globalThis.webgpuSelectDevice = webgpuSelectDevice;
+  globalThis.webgpuSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export { RenderEngine, webgpuSetLowPower, webgpuSetHighPerformance, webgpuSelectDevice };

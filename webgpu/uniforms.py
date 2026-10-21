@@ -63,6 +63,7 @@ class UniformBase(ct.Structure):
         super().__init__(**kwargs)
         self._buffer = None
         self._last_update_values = None
+        self._generation = None
 
         size = len(bytes(self))
         if size % 16:
@@ -71,8 +72,15 @@ class UniformBase(ct.Structure):
             )
 
     def _ensure_buffer(self):
+        from . import utils
+
+        # A buffer of a lost device cannot be used with the new one.
+        if self._buffer is not None and self._generation != utils.device_generation:
+            self._buffer = None
         if self._buffer is None:
+            self._last_update_values = None  # a new buffer needs the data
             device = get_device()
+            self._generation = utils.device_generation
             self._buffer = device.createBuffer(
                 size=len(bytes(self)),
                 usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,

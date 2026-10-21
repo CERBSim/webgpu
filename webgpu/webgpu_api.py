@@ -1421,8 +1421,10 @@ class Device(BaseWebGPUHandle):
         mappedAtCreation: bool = False,
         label: str = "",
     ) -> Buffer:
+        from . import utils
+
         label = label or _get_label_from_stack()
-        return Buffer(
+        buffer = Buffer(
             self.handle.createBuffer(
                 BufferDescriptor(
                     size=size,
@@ -1432,6 +1434,8 @@ class Device(BaseWebGPUHandle):
                 ).toJS()
             )
         )
+        buffer._generation = utils.device_generation
+        return buffer
 
     def createCommandEncoder(
         self,
