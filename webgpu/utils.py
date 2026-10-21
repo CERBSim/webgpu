@@ -55,8 +55,27 @@ except ImportError:
 _lock_init_device = Lock(True)
 _device: Device = None
 _device_unavailable_handler = None
+# Set when no device can be created: reported once, later calls fail quietly.
+_device_failure = None
 
 _POWER_PREFERENCES = ("high-performance", "low-power")
+
+
+class DeviceUnavailableError(RuntimeError):
+    pass
+
+
+def _device_unavailable(message):
+    """Report (once) that there is no WebGPU device and raise."""
+    global _device_failure
+    if _device_failure is None:
+        _device_failure = message
+        print(f"warning: {message}")
+        try:
+            platform.js.alert(message)
+        except Exception:
+            pass
+    raise DeviceUnavailableError(_device_failure)
 
 
 def set_device_unavailable_handler(handler):
@@ -108,17 +127,17 @@ def init_device_sync(canvas=None):
     with _lock_init_device:
         if _device is not None:
             return _device
+        if _device_failure is not None:
+            raise DeviceUnavailableError(_device_failure)
 
         if not platform.js.navigator.gpu:
-            platform.js.alert("WebGPU is not supported")
-            sys.exit(1)
+            _device_unavailable("WebGPU is not supported by this browser.")
 
         import os
 
         js = platform.js
         if not (ensure_engine_js() and getattr(js, "webgpuSelectDevice", None)):
-            platform.js.alert("WebGPU engine unavailable")
-            sys.exit(1)
+            _device_unavailable("WebGPU engine unavailable")
 
         # An explicit choice pins the adapter and skips the probe. Tests do the
         # same: they run against whatever adapter the harness provides.
@@ -139,8 +158,8 @@ def init_device_sync(canvas=None):
                 if handler is not None and handler(attempt, e):
                     attempt += 1
                     continue
-                platform.js.alert("WebGPU is not supported")
-                sys.exit(1)
+                _device_unavailable("WebGPU is not available: no working graphics "
+                                    "adapter was found.")
 
         for message in selected.messages:
             print(f"warning: {message}")

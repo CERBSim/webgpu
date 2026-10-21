@@ -252,6 +252,7 @@ def reset():
     from . import utils as _utils
     _utils._device = None
     _utils._device_unavailable_handler = None
+    _utils._device_failure = None
 
     # Reset the cached font atlas — its GPU texture is tied to the old
     # connection and would deadlock when accessed on a new one.
