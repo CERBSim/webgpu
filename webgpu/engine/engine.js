@@ -839,7 +839,20 @@ class RenderEngine {
    * Push updated render/compute pass descriptors and rebuild pipelines.
    * Used by the host (Python) when the renderer set or its options change.
    */
-  async update({ render_passes, compute_passes, interactions, buffers, textures, samplers, frame_buffers, camera } = {}) {
+  update(args) {
+    const p = this._update(args);
+    const idle = Promise.all([this._pendingUpdate, p]).catch(() => {})
+      .finally(() => { if (this._pendingUpdate === idle) this._pendingUpdate = null; });
+    this._pendingUpdate = idle;
+    return p;
+  }
+
+  /** Resolves once no update() is running (renders during one are dropped). */
+  async whenIdle() {
+    while (this._pendingUpdate) await this._pendingUpdate;
+  }
+
+  async _update({ render_passes, compute_passes, interactions, buffers, textures, samplers, frame_buffers, camera } = {}) {
     if (render_passes)  this.scene.render_passes  = render_passes;
     if (compute_passes) this.scene.compute_passes = compute_passes;
     if (interactions)   this.scene.interactions   = interactions;

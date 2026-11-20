@@ -165,6 +165,7 @@ def readback_scene(scene):
 
     if engine is not None:
         engine.enableHeadlessCapture()
+        engine.whenIdle()
         w, h = scene.canvas.width, scene.canvas.height
         fmt = str(scene.canvas.format)
         # count-then-fill renderers (e.g. clipping) size their output buffer
