@@ -355,7 +355,9 @@ class ShapeRenderer(Renderer):
             color_format = VertexFormat.float32
             n_colors = self.values_buffer._used_size // 4
             if self.gpu_objects.colormap.autoscale and self.values is not None and len(self.values):
-                self.gpu_objects.colormap.set_min_max(self.values.min(), self.values.max(), set_autoscale=False)
+                self.gpu_objects.colormap.widen_range(
+                    float(self.values.min()), float(self.values.max()), timestamp=options.timestamp
+                )
             self.fragment_entry_point = "shape_fragment_main_value"
             colors_buffer = self.values_buffer
 
