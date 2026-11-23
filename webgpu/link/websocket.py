@@ -40,6 +40,10 @@ class WebsocketLinkBase(LinkBaseAsync):
     def wait_for_connection(self):
         self._event_is_connected.wait()
 
+    @property
+    def is_connected(self):
+        return self._connection is not None
+
     async def _send_async(self, message):
         if not self._connection:
             raise Exception("Websocket not connected")
