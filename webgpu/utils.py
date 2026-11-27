@@ -154,6 +154,49 @@ def reset_gpu_state(obj, visited=None):
         obj.set_needs_update()
 
 
+def gpu_bytes(*objs, seen=None):
+    """Bytes of the GPU buffers held by objs and the webgpu objects they hold
+    (textures are not counted). Buffers with their id in ``seen`` are skipped
+    and added to it."""
+    from .webgpu_api import Buffer
+
+    seen = set() if seen is None else seen
+    visited = set()
+    total = 0
+
+    def walk(value):
+        nonlocal total
+        if isinstance(value, Buffer):
+            if id(value) not in seen:
+                seen.add(id(value))
+                d = vars(value)
+                total += d.get("_size") or d.get("_used_size") or 0
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v)
+        elif isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif (type(value).__module__ or "").split(".")[0] in _GPU_PACKAGES \
+                and hasattr(value, "__dict__") and id(value) not in visited:
+            visited.add(id(value))
+            for v in list(vars(value).values()):
+                walk(v)
+
+    for obj in objs:
+        walk(obj)
+    return total
+
+
+def gpu_owners():
+    return list(_gpu_owners)
+
+
+def gpu_total():
+    """Bytes of the GPU buffers of all scenes and GPU owners."""
+    return gpu_bytes(*list(_scenes), *gpu_owners())
+
+
 def _recover_gpu_objects():
     """After a device loss: every registered object rebuilds its GPU objects
     on a new device through its usual update path."""
