@@ -481,7 +481,10 @@ class Scene:
                     obj._js_compute = True
 
         if self._js_engine is None:
-            promise = RenderEngine.createLive(canvas.canvas, js_descriptor)
+            try:
+                promise = RenderEngine.createLive(canvas.canvas, js_descriptor)
+            except ConnectionError:
+                return
             # In Pyodide we get a JsPromise; in websocket mode the call is sync.
             try:
                 self._js_engine = promise.syncify() if hasattr(promise, 'syncify') else promise

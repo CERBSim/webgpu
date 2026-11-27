@@ -301,4 +301,5 @@ class WebsocketLinkServer(WebsocketLinkBase):
             if isinstance(val, tuple):
                 event, key = val
                 if isinstance(event, threading.Event):
+                    self._requests[rid] = ConnectionError("link closed")
                     event.set()
