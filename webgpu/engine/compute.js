@@ -51,6 +51,25 @@ function buildLayoutEntries(bindings, visibility, shader) {
   return entries;
 }
 
+// ---------------------------------------------------------------------------
+// Pipelines by device and description: views, update() and toggled renderers
+// reuse the pipeline of an equal pass instead of compiling it again.
+// ---------------------------------------------------------------------------
+
+const _pipelineCaches = new WeakMap();
+
+function cachedPipeline(device, key, create) {
+  let cache = _pipelineCaches.get(device);
+  if (!cache) _pipelineCaches.set(device, cache = new Map());
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = create();
+    cache.set(key, entry);
+    Promise.resolve(entry).catch(() => cache.delete(key));
+  }
+  return entry;
+}
+
 // Built-in shader: cap the indirect instanceCount at the output buffer capacity.
 // instanceCount lives at index 1 of both the 4-u32 drawIndirect layout and the
 // 5-u32 drawIndexedIndirect layout, so a runtime-sized array handles both.
@@ -194,25 +213,29 @@ class ComputeDAG {
   }
 
   async initPipelines(device, buffers, onPassReady = null) {
+    this.prefetch(device);
     // Create the shared cap-indirect pipeline (one shader for all passes)
-    if (!this._capModule) {
+    if (!this._capPipelineGPU) {
       try {
-        this._capModule = device.createShaderModule({ code: CAP_INDIRECT_SHADER });
-        const capLayout = device.createBindGroupLayout({
-          entries: [
-            { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-            { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-            { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          ],
+        const cap = await cachedPipeline(device, 'cap-indirect', async () => {
+          const module = device.createShaderModule({ code: CAP_INDIRECT_SHADER });
+          const bindGroupLayout = device.createBindGroupLayout({
+            entries: [
+              { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+              { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+              { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+            ],
+          });
+          const pipeline = await device.createComputePipelineAsync({
+            layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+            compute: { module, entryPoint: 'main' },
+          });
+          return { pipeline, bindGroupLayout };
         });
-        this._capLayout = capLayout;
-        this._capPipelineGPU = await device.createComputePipelineAsync({
-          layout: device.createPipelineLayout({ bindGroupLayouts: [capLayout] }),
-          compute: { module: this._capModule, entryPoint: 'main' },
-        });
+        this._capLayout = cap.bindGroupLayout;
+        this._capPipelineGPU = cap.pipeline;
       } catch (e) {
         console.warn('[ComputeDAG] Cap-indirect pipeline failed, using fallback:', e);
-        this._capModule = null;
       }
     }
 
@@ -220,6 +243,28 @@ class ComputeDAG {
       await this._initPass(device, buffers, id);
       if (onPassReady) onPassReady();
     }
+  }
+
+  /** Start compiling all pipelines, Chrome compiles them in parallel. */
+  prefetch(device) {
+    for (const pass of this.passes.values()) this._pipeline(device, pass).catch(() => {});
+  }
+
+  /** Compiled pipeline and layout of a pass, shared by equal passes. */
+  _pipeline(device, pass) {
+    // Build explicit layout — parse shader for read_write bindings
+    const layoutEntries = buildLayoutEntries(pass.bindings, GPUShaderStage.COMPUTE, pass.shader);
+    const entryPoint = pass.entryPoint || "main";
+    const key = JSON.stringify(['compute', pass.shader, entryPoint, layoutEntries]);
+    return cachedPipeline(device, key, async () => {
+      const module = device.createShaderModule({ code: pass.shader });
+      const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries });
+      const pipeline = await device.createComputePipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+        compute: { module, entryPoint },
+      });
+      return { pipeline, bindGroupLayout };
+    });
   }
 
   /**
@@ -232,20 +277,9 @@ class ComputeDAG {
   async _initPass(device, buffers, id) {
     const pass = this.passes.get(id);
     if (!pass) return;
-    const module = device.createShaderModule({ code: pass.shader });
-
-    // Build explicit layout — parse shader for read_write bindings
-    const vis = GPUShaderStage.COMPUTE;
-    const layoutEntries = buildLayoutEntries(pass.bindings, vis, pass.shader);
-    const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-
-    let pipeline;
+    let pipeline, bindGroupLayout;
     try {
-      pipeline = await device.createComputePipelineAsync({
-        layout: pipelineLayout,
-        compute: { module, entryPoint: pass.entryPoint || "main" },
-      });
+      ({ pipeline, bindGroupLayout } = await this._pipeline(device, pass));
     } catch (e) {
       console.error(`[ComputeDAG] compute pipeline '${id}' (entry=${pass.entryPoint || 'main'}) failed:`, e.message || e);
       return;

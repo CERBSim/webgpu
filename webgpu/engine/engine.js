@@ -623,9 +623,10 @@ class RenderEngine {
       if (!want.has(id)) this.computeDAG.removePass(id);
     }
     // Add passes that are new; init + trigger only those.
-    for (const [id, cp] of want) {
-      if (this.computeDAG.passes.has(id)) continue;
-      this.computeDAG.addPass(id, this._translateComputePass(cp));
+    const added = [...want].filter(([id]) => !this.computeDAG.passes.has(id));
+    for (const [id, cp] of added) this.computeDAG.addPass(id, this._translateComputePass(cp));
+    this.computeDAG.prefetch(this.device);
+    for (const [id, cp] of added) {
       await this.computeDAG._initPass(this.device, this.buffers, id);
       for (const t of cp.triggers) this.computeDAG.markDirty(t);
     }
@@ -636,6 +637,7 @@ class RenderEngine {
 
     this._beginCompileProgress(this.scene.compute_passes.length + this.scene.render_passes.length);
     try {
+      this._prefetchRenderPipelines();
       // --- Compute ---
       await this._buildComputeDAG();
 
@@ -854,6 +856,7 @@ class RenderEngine {
 
   async _update({ render_passes, compute_passes, interactions, buffers, textures, samplers, frame_buffers, camera } = {}) {
     if (render_passes)  this.scene.render_passes  = render_passes;
+    if (render_passes)  this._prefetchRenderPipelines();
     if (compute_passes) this.scene.compute_passes = compute_passes;
     if (interactions)   this.scene.interactions   = interactions;
     if (camera) {
@@ -1208,7 +1211,13 @@ class RenderEngine {
   // Render pipeline creation
   // =========================================================================
 
+  /** Start compiling all render pipelines, Chrome compiles them in parallel. */
+  _prefetchRenderPipelines() {
+    for (const rp of this.scene.render_passes) this._renderPipeline(rp).catch(() => {});
+  }
+
   async _createRenderPipelines() {
+    this._prefetchRenderPipelines();
     for (const rp of this.scene.render_passes) {
       const obj = await this._buildRenderPassObject(rp);
       this.renderPassObjects.push(obj);
@@ -1242,19 +1251,16 @@ class RenderEngine {
 
 
 
-  async _buildRenderPassObject(rp) {
+  /** Compiled pipeline and layout of a render pass, shared by equal passes. */
+  _renderPipeline(rp) {
     const device = this.device;
     const bindings = this._intKeyBindings(rp.bindings);
-
-    const module = device.createShaderModule({ code: rp.shader, label: rp.id });
 
     const blend = blendFor(rp);
 
     // Build explicit layout — avoids layout:"auto" which strips unreachable bindings
     const vis = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
     const layoutEntries = buildLayoutEntries(bindings, vis, null);
-    const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
 
     // Build vertex buffer layouts from export data
     const vertexBufferLayouts = (rp.vertex_buffers || []).map(vb => ({
@@ -1267,14 +1273,12 @@ class RenderEngine {
       })),
     }));
 
-    const pipeline = await device.createRenderPipelineAsync({
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: rp.vertex_entry_point || 'vertex_main', buffers: vertexBufferLayouts },
-      fragment: {
-        module,
-        entryPoint: rp.fragment_entry_point || 'fragment_main',
-        targets: [{ format: this.canvasFormat, blend }],
-      },
+    const vertex = { entryPoint: rp.vertex_entry_point || 'vertex_main', buffers: vertexBufferLayouts };
+    const fragment = {
+      entryPoint: rp.fragment_entry_point || 'fragment_main',
+      targets: [{ format: this.canvasFormat, blend }],
+    };
+    const state = {
       primitive: { topology: rp.topology || 'triangle-list' },
       depthStencil: {
         format: DEPTH_FORMAT,
@@ -1284,8 +1288,27 @@ class RenderEngine {
         depthBiasSlopeScale: rp.depth_bias_slope_scale || 0,
       },
       multisample: { count: SAMPLE_COUNT },
-      label: rp.id,
+    };
+    const key = JSON.stringify(['render', rp.shader, layoutEntries, vertex, fragment, state]);
+    return cachedPipeline(device, key, async () => {
+      const module = device.createShaderModule({ code: rp.shader, label: rp.id });
+      const bindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries });
+      const pipeline = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
+        vertex: { ...vertex, module },
+        fragment: { ...fragment, module },
+        ...state,
+        label: rp.id,
+      });
+      return { pipeline, bindGroupLayout, layoutEntries, vertexBufferLayouts };
     });
+  }
+
+  async _buildRenderPassObject(rp) {
+    const device = this.device;
+    const bindings = this._intKeyBindings(rp.bindings);
+    const { pipeline, bindGroupLayout, layoutEntries, vertexBufferLayouts } =
+      await this._renderPipeline(rp);
 
     // Build bind group entries
     const entries = this._buildBindGroupEntries(bindings);
@@ -1319,6 +1342,7 @@ class RenderEngine {
       // (→ the same bind group is valid for both render and select pipelines)
       // and so _rebuildRenderBindGroups rebuilds against a stable layout.
       bindGroupLayout,
+      layoutEntries,
       vertexBufferLayouts,
       vertexCount: rp.vertex_count,
       instanceCount: rp.instance_count,
@@ -1468,25 +1492,29 @@ class RenderEngine {
       if (po.selectPipeline === 'failed') continue;  // don't retry a bad pass every select
       if (po.selectPipeline || !po.selectShader || !po.selectEntryPoint) continue;
       try {
-        const module = device.createShaderModule({ code: po.selectShader, label: po.id + '-select' });
-        const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [po.bindGroupLayout] });
-        po.selectPipeline = device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: po.vertexEntryPoint, buffers: po.vertexBufferLayouts },
-          // Integer (uint) targets cannot blend.
-          fragment: { module, entryPoint: po.selectEntryPoint, targets: [{ format: SELECT_FORMAT }] },
-          primitive: { topology: po.topology },
-          // Always write/test depth so the front-most object wins per pixel,
-          // even for passes that are transparent in the visible render.
-          depthStencil: {
-            format: DEPTH_FORMAT,
-            depthWriteEnabled: true,
-            depthCompare: 'less',
-            depthBias: po.depthBias || 0,
-            depthBiasSlopeScale: po.depthBiasSlopeScale || 0,
-          },
-          multisample: { count: 1 },
-          label: po.id + '-select',
+        const key = JSON.stringify(['select', po.selectShader, po.layoutEntries, po.vertexEntryPoint,
+          po.selectEntryPoint, po.vertexBufferLayouts, po.topology, po.depthBias, po.depthBiasSlopeScale]);
+        po.selectPipeline = cachedPipeline(device, key, () => {
+          const module = device.createShaderModule({ code: po.selectShader, label: po.id + '-select' });
+          const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [po.bindGroupLayout] });
+          return device.createRenderPipeline({
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: po.vertexEntryPoint, buffers: po.vertexBufferLayouts },
+            // Integer (uint) targets cannot blend.
+            fragment: { module, entryPoint: po.selectEntryPoint, targets: [{ format: SELECT_FORMAT }] },
+            primitive: { topology: po.topology },
+            // Always write/test depth so the front-most object wins per pixel,
+            // even for passes that are transparent in the visible render.
+            depthStencil: {
+              format: DEPTH_FORMAT,
+              depthWriteEnabled: true,
+              depthCompare: 'less',
+              depthBias: po.depthBias || 0,
+              depthBiasSlopeScale: po.depthBiasSlopeScale || 0,
+            },
+            multisample: { count: 1 },
+            label: po.id + '-select',
+          });
         });
       } catch (e) {
         console.warn('[engine] select pipeline build failed for', po.id, e && (e.message || e));
