@@ -215,6 +215,7 @@ class Scene:
         self.canvas = canvas
         self.input_handler.set_canvas(canvas.canvas)
         self.options.set_canvas(canvas)
+        self.options.create_pipelines = not self._use_js_engine
 
         self._render_mutex = Lock(True) if is_pyodide else canvas._update_mutex
 
@@ -320,6 +321,7 @@ class Scene:
         self.canvas = canvas
         self.input_handler.set_canvas(canvas.canvas)
         self.options.set_canvas(canvas)
+        self.options.create_pipelines = not self._use_js_engine
 
         self._render_mutex = Lock(True) if is_pyodide else canvas._update_mutex
 
@@ -613,6 +615,7 @@ class Scene:
                 if self._js_engine is not None:
                     self._render_select_via_engine(canvas)
                 else:
+                    self._use_python_pipelines()
                     for obj in objects:
                         if obj.active:
                             obj._update_and_create_render_pipeline(options)
@@ -709,6 +712,7 @@ class Scene:
                 if self._js_engine is not None:
                     self._render_select_via_engine(canvas)
                 else:
+                    self._use_python_pipelines()
                     for obj in objects:
                         if obj.active:
                             obj._update_and_create_render_pipeline(options)
@@ -741,11 +745,23 @@ class Scene:
                     cb(ev)
             return ev
 
+    def _use_python_pipelines(self):
+        """The legacy path draws with the Python pipelines, which are not
+        created while the JS engine is used: create them once."""
+        if self.options.create_pipelines:
+            return
+        self.options.create_pipelines = True
+        self.options.timestamp = time.time()
+        for obj in self.render_objects:
+            if obj.active:
+                obj._update_and_create_render_pipeline(self.options)
+
     # @print_communications
     def _render_objects(self, to_canvas=True, update_pipelines=True):
         """Update pipelines and render all active objects, optionally copying to the canvas."""
         if self.canvas is None or self.canvas.height == 0:
             return
+        self._use_python_pipelines()
         options = self.options
 
         if update_pipelines:

@@ -86,6 +86,8 @@ class RenderOptions:
         # JS-engine mode owns the camera uniform; Python computes matrices but
         # must not upload the camera buffer.
         self.skip_camera_buffer_write = False
+        # Python pipelines, only the legacy Python render path draws with them
+        self.create_pipelines = True
 
     def __getstate__(self):
         return {"camera": self.camera, "light": self.light}
@@ -95,6 +97,7 @@ class RenderOptions:
         self.light = state["light"]
         self._camera_uniforms = None
         self.skip_camera_buffer_write = False
+        self.create_pipelines = True
         self.model_view_proj = None
         self.render_pass = None
         self._extra_binding_providers = []
@@ -261,7 +264,7 @@ class BaseRenderer:
         self.update(options)
         for c in self.gpu_objects:
             c._update_and_create_render_pipeline(options)
-        if self.active:  # could be that I'm not active any more bc there was no data for me
+        if self.active and options.create_pipelines:
             self.create_render_pipeline(options)
 
     @property
@@ -346,7 +349,7 @@ class MultipleRenderer(BaseRenderer):
             # since check_timestamp won't be called on them directly.
             if hasattr(r, "_timestamp") and hasattr(options, "timestamp"):
                 r._timestamp = options.timestamp
-            if r.active:
+            if r.active and options.create_pipelines:
                 r.create_render_pipeline(options)
 
     def render(self, options: RenderOptions) -> None:
