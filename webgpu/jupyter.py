@@ -486,7 +486,7 @@ if not platform.is_pyodide and "Javascript" in dir():
 
         def _webgpu_js(server):
             js = _link_js_code + """
-WebsocketLink('ws://127.0.0.1:{port}?token={token}');
+WebsocketLink('ws://' + location.hostname + ':{port}?token={token}');
 """.format(port=server.port, token=server.auth_token)
             display(Javascript(js))
 
