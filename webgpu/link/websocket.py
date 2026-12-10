@@ -243,7 +243,7 @@ class WebsocketLinkServer(WebsocketLinkBase):
                 try:
                     async with websockets.serve(
                         self._websocket_handler,
-                        "127.0.0.1",
+                        "0.0.0.0",
                         self._port,
                         max_size=110 * 1024**2,  # slightly above 100 MB chunk size
                         compression=None,
