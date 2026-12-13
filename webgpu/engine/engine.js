@@ -677,7 +677,7 @@ class RenderEngine {
       this.input.onGestureEnd = () => this._notifyCameraChanged(true, true);
     }
 
-    // --- Interactions (lil-gui) ---
+    // --- Interactions (Tweakpane) ---
     const guiContainerId = canvas.id.replace('canvas', 'lilgui');
     const guiContainer = document.getElementById(guiContainerId);
     this.interactions = new Interactions(this, guiContainer);
@@ -908,10 +908,6 @@ class RenderEngine {
     }
     // Re-setup interactions if they changed (e.g. new animation frames)
     if (interactions && this.interactions) {
-      if (this.interactions.gui) {
-        this.interactions.gui.destroy();
-        this.interactions.gui = null;
-      }
       try {
         await this.interactions.setup(this.scene.interactions);
       } catch (e) {

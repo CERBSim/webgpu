@@ -102,11 +102,9 @@ def _run_worker(tmpdir):
     ]
 
     # Load engine JS once
-    engine_js_path = Path(__file__).parent.parent / "engine"
-    js_files = ["format.js", "compute.js", "camera.js", "input.js", "interactions.js", "engine.js"]
-    engine_js = "\n".join(
-        (engine_js_path / f).read_text().replace("export ", "") for f in js_files
-    )
+    from webgpu.engine import engine_sources
+
+    engine_js = engine_sources()
     engine_js += "\nif (typeof window !== 'undefined') { window.RenderEngine = RenderEngine; }\n"
 
     # Start HTTP server for serving pages to Chrome

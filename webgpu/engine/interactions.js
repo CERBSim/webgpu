@@ -4,52 +4,11 @@
  * Get an existing child folder by title, or create a new one.
  * Prevents duplicate folders when multiple renderers export the same interaction type.
  */
-function getOrCreateFolder(gui, title, { open = false } = {}) {
-  for (const f of gui.folders) {
-    if (f._title === title) return f;
+function getOrCreateFolder(pane, title, { open = false } = {}) {
+  for (const f of pane.children) {
+    if (f.title === title && typeof f.addBinding === 'function') return f;
   }
-  const folder = gui.addFolder(title);
-  if (!open) folder.close();
-
-  // Remove any 'Empty' placeholder leaf nodes that lil-gui inserts for empty folders.
-  try {
-    const el = folder.domElement;
-    if (el) {
-      // Remove any leaf element whose trimmed text content is exactly 'Empty'
-      const leaves = el.querySelectorAll('*');
-      for (const node of leaves) {
-        if (node.childElementCount === 0 && node.textContent && node.textContent.trim() === 'Empty') {
-          node.remove();
-        }
-      }
-    }
-  } catch (e) {
-    // ignore
-  }
-
-  return folder;
-}
-
-async function loadLilGui() {
-  if (window.lil && window.lil.GUI) return window.lil.GUI;
-  if (window.createLilGUI) {
-    // link.js provides createLilGUI — call it to ensure lil-gui is loaded
-    const gui = await window.createLilGUI({ autoPlace: false });
-    gui.destroy();
-    return window.lil.GUI;
-  }
-  const url = 'https://cdn.jsdelivr.net/npm/lil-gui@0.20';
-  if (window.define === undefined) {
-    await import(url);
-  } else {
-    await new Promise((resolve) => {
-      require([url], (module) => {
-        window.lil = module;
-        resolve();
-      });
-    });
-  }
-  return window.lil.GUI;
+  return pane.addFolder({ title, expanded: open });
 }
 
 // ---------------------------------------------------------------------------
@@ -86,7 +45,8 @@ interactionHandlers.time_animation = function (engine, interaction, gui) {
   }
 
   const folder = getOrCreateFolder(gui, cfg.label || 'Animation', { open: !!cfg.open });
-  folder.add(state, 'time', 0, nFrames - 1, 1).name('Frame').onChange(applyFrame);
+  folder.addBinding(state, 'time', { label: 'Frame', min: 0, max: nFrames - 1, step: 1 })
+        .on('change', applyFrame);
 
   // Apply initial frame so the canvas matches frame 0 on load.
   applyFrame();
@@ -198,16 +158,21 @@ interactionHandlers.gui = function (engine, interaction, gui) {
 
   const container = getOrCreateFolder(gui, cfg.label || 'Controls', { open: !!cfg.open });
   for (const c of controls) {
-    const name = c.name || c.var;
+    const label = c.name || c.var;
+    let params;
     if (c.kind === 'checkbox') {
-      container.add(vars, c.var).name(name).onChange(() => onVarChange(c.var));
+      vars[c.var] = !!vars[c.var];
+      params = { label };
     } else if (c.kind === 'slider') {
-      container.add(vars, c.var, c.min, c.max, c.step || 0.01)
-            .name(name).onChange(() => onVarChange(c.var));
+      vars[c.var] = Number(vars[c.var] ?? c.min);
+      params = { label, min: c.min, max: c.max, step: c.step || 0.01 };
     } else if (c.kind === 'dropdown') {
-      container.add(vars, c.var, c.options).name(name)
-            .onChange(() => onVarChange(c.var));
+      params = { label, options: c.options };
+    } else {
+      console.warn('Unknown control kind:', c.kind);
+      continue;
     }
+    container.addBinding(vars, c.var, params).on('change', () => onVarChange(c.var));
   }
 };
 
@@ -221,11 +186,15 @@ class Interactions {
   }
 
   async setup(interactions) {
+    this.dispose();
     if (!interactions || interactions.length === 0) return;
 
-    const GUI = await loadLilGui();
-    this.gui = new GUI({ container: this.guiContainer, autoPlace: !this.guiContainer, title: 'Controls' });
-    this.gui.close();
+    this.gui = new Tweakpane.Pane({
+      container: this.guiContainer || undefined,
+      title: 'Controls',
+      expanded: false,
+    });
+    this.gui.element.style.width = '256px';
 
     for (const interaction of interactions) {
       const handler = interactionHandlers[interaction.type];
@@ -239,7 +208,7 @@ class Interactions {
 
   dispose() {
     if (this.gui) {
-      this.gui.destroy();
+      this.gui.dispose();
       this.gui = null;
     }
   }

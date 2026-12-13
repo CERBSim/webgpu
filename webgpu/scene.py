@@ -49,7 +49,7 @@ class Scene:
         """Create a scene from render objects and optional canvas/camera/light overrides.
 
         ``use_js_engine`` selects the backend (see :func:`set_default_use_js_engine`).
-        ``show_gui_controls`` toggles the JS engine's built-in lil-gui panel.
+        ``show_gui_controls`` toggles the JS engine's built-in GUI panel.
         """
         if id is None:
             import uuid
@@ -402,7 +402,7 @@ class Scene:
 
         buffers, textures, samplers, frame_buffers = build_live_resource_maps(registry)
 
-        # Empty interactions → JS engine builds no lil-gui panel.
+        # Empty interactions → JS engine builds no GUI panel.
         interactions = (
             [asdict(i) for i in export.interactions] if self._show_gui_controls else []
         )

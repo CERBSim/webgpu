@@ -143,7 +143,7 @@ How it works internally
    by identity — same object = one control).
 3. Each ``GuiParam`` exports itself as an ``Interaction`` entry containing
    the control definition and write targets.
-4. The JavaScript engine creates a lil-gui control and executes the
+4. The JavaScript engine creates a Tweakpane control and executes the
    buffer writes on change.
 
 
