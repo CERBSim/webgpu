@@ -4,7 +4,10 @@ from pathlib import Path
 
 _engine_dir = Path(__file__).parent
 _js_files = ["format.js", "compute.js", "camera.js", "input.js", "interactions.js", "engine.js"]
-_tweakpane_file = "tweakpane.min.js"
+_vendor_modules = {
+    "Tweakpane": "tweakpane.min.js",
+    "TweakpaneEssentials": "tweakpane-plugin-essentials.min.js",
+}
 
 
 def _power_preference():
@@ -12,22 +15,22 @@ def _power_preference():
     return pref if pref in ("high-performance", "low-power") else "high-performance"
 
 
-def _tweakpane_js():
-    src = (_engine_dir / _tweakpane_file).read_text()
+def _vendor_module_js(name, filename):
+    src = (_engine_dir / filename).read_text()
     m = re.search(r"export\s*\{([^}]*)\}\s*;?\s*$", src)
     if m is None:
-        raise RuntimeError(f"unexpected format of {_tweakpane_file}")
+        raise RuntimeError(f"unexpected format of {filename}")
     names = []
     for spec in m.group(1).split(","):
         local, _, exported = spec.strip().partition(" as ")
         names.append(f"{(exported or local).strip()}: {local.strip()}")
     body = src[: m.start()] + "return {" + ", ".join(names) + "};"
-    return f'const Tweakpane = (() => {{ "use strict";\n{body}\n}})();'
+    return f'const {name} = (() => {{ "use strict";\n{body}\n}})();'
 
 
 # Remove export statements for inlining
 def engine_sources():
-    parts = [_tweakpane_js()]
+    parts = [_vendor_module_js(name, f) for name, f in _vendor_modules.items()]
     for f in _js_files:
         parts.append(f"// --- {f} ---")
         parts.append((_engine_dir / f).read_text().replace("export ", ""))
