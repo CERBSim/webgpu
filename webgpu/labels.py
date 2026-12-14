@@ -51,6 +51,8 @@ class Labels(Renderer):
         self.normals = normals
         self.colors = colors
         self.buffer = None
+        self.min_chars = 0  # glyph capacity, padded with spaces
+        self._header = None  # n_labels + per-label data, for rewriting the labels in the engine
         self._overlay_buf = None
         self.font = None
         self._text_color = None  # (r,g,b) for the default (non-per-label) path
@@ -96,7 +98,7 @@ class Labels(Renderer):
         }
 
     def update(self, options: RenderOptions):
-        n_chars = sum(len(label) for label in self.labels)
+        n_chars = max(sum(len(label) for label in self.labels), self.min_chars)
         n_labels = len(self.labels)
         self.n_vertices = 6
         self.n_instances = n_chars
@@ -136,6 +138,7 @@ class Labels(Renderer):
 
         char_map = self.font.atlas.char_map
 
+        char_data["char"] = char_map.get(32, 0)
         ichar = 0
         for i, (label, pos) in enumerate(zip(self.labels, self.positions)):
             h_align = self.h_align if isinstance(self.h_align, str) else self.h_align[i]
@@ -177,11 +180,8 @@ class Labels(Renderer):
                 char_data[ichar]["char"] = char_map.get(ord(c), char_map.get(ord("?"), 0))
                 ichar += 1
 
-        data = (
-            np.array([n_labels], dtype=np.uint32).tobytes()
-            + text_data.tobytes()
-            + char_data.tobytes()
-        )
+        self._header = np.array([n_labels], dtype=np.uint32).tobytes() + text_data.tobytes()
+        data = self._header + char_data.tobytes()
 
         self.buffer = buffer_from_array(data, BufferUsage.STORAGE | BufferUsage.COPY_DST, "labels", self.buffer)
 

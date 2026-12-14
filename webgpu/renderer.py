@@ -307,6 +307,11 @@ class BaseRenderer:
     def active(self, value):
         self._active = value
 
+    @property
+    def exportable(self):
+        """Whether scene exports include this renderer (it may be switched on in the engine)."""
+        return self.active
+
     def set_needs_update(self) -> None:
         self._timestamp = -1
 

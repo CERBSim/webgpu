@@ -265,11 +265,9 @@ class Colormap(BaseRenderer):
         device = get_device()
         # size kept here: texture.width/height are round trips to the browser
         if self.texture is None or self._texture_size != (w, h):
-            import os
-            extra = TextureUsage.COPY_SRC if os.environ.get("WEBGPU_EXPORTING") else 0
             self.texture = device.createTexture(
                 size=[w, h, 1],
-                usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | extra,
+                usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | TextureUsage.COPY_SRC,
                 format=TextureFormat.rgba8unorm,
                 dimension="2d",
                 label="colormap_texture",
@@ -311,6 +309,7 @@ class ColorbarStrip(Renderer):
 
 
 class Colorbar(MultipleRenderer):
+    n_ticks = 5
 
     def __init__(
         self,
@@ -338,6 +337,7 @@ class Colorbar(MultipleRenderer):
         self._bg.vertical = vertical
         self._strip = ColorbarStrip(lambda: self._get_all_bindings())
         self._labels = Labels([], [], font_size=14, h_align="center", v_align="top")
+        self._labels.min_chars = 12 * self.n_ticks
 
         super().__init__([self._bg, self._strip, self._labels])
         self.colormap._callbacks.append(self.set_needs_update)
@@ -437,7 +437,7 @@ class Colorbar(MultipleRenderer):
 
         self._strip.n_instances = 2 * self.colormap.n_colors
 
-        n_ticks = 5
+        n_ticks = self.n_ticks
         self._labels.labels = [
             format_number(
                 self.colormap.minval

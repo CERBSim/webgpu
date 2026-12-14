@@ -460,7 +460,7 @@ class RenderEngine {
    *   render_passes:  ExportRenderPass[],
    *   compute_passes: ExportComputePass[],
    *   interactions?:  ExportInteraction[],
-   *   camera?: { matrix?, center?, buffer_id? },
+   *   camera?: { matrix?, center?, orthographic?, buffer_id? },
    *   light?:  { buffer_id?, data? },
    * }
    */
@@ -509,6 +509,7 @@ class RenderEngine {
       const c = this.scene.camera;
       if (c.matrix) this.camera.transform._mat = Float64Array.from(c.matrix);
       if (c.center) this.camera.transform._center = [...c.center];
+      this.camera.orthographic = !!c.orthographic;
     }
     this._updateCameraBuffer();
 
@@ -583,6 +584,7 @@ class RenderEngine {
       const c = this.scene.camera;
       if (c.matrix) this.camera.transform._mat = Float64Array.from(c.matrix);
       if (c.center) this.camera.transform._center = [...c.center];
+      this.camera.orthographic = !!c.orthographic;
     }
     this._updateCameraBuffer();
 
@@ -699,6 +701,7 @@ class RenderEngine {
       this._scheduleCameraSettle();
     });
     this.input = new InputHandler(canvas, this.camera, () => this.render());
+    this.input.ctrlGesture = (type, data) => this._clippingGesture(type, data);
     if (this._onEvent) {
       this.input.setEventSink((ev) => {
         try {
@@ -1100,6 +1103,7 @@ class RenderEngine {
         this._onCameraChanged({
           matrix: Array.from(this.camera.transform._mat),
           center: Array.from(this.camera.transform._center),
+          orthographic: this.camera.orthographic,
           settled,
         });
       } catch (e) {
@@ -1582,6 +1586,88 @@ class RenderEngine {
     if (on) this._selectOff.delete(id); else this._selectOff.add(id);
   }
 
+  /**
+   * Ctrl gestures on the clipping plane of the panel's Clipping folder (as in ngsolve_gui):
+   * left drag rotates the normal in view space, right drag / wheel move the offset,
+   * double click centers the plane at the clicked point. False without that folder.
+   */
+  /** World direction pointing from the scene towards the viewer. */
+  viewDirection() {
+    const m = this.camera.transform._mat;
+    const d = [m[8], m[9], m[10]];
+    const l = Math.hypot(...d) || 1;
+    return { x: d[0] / l, y: d[1] / l, z: d[2] / l };
+  }
+
+  _clippingGesture(type, data) {
+    const clip = this.guiFolders && this.guiFolders['Clipping'];
+    if (!clip || !('normal' in clip.vars) || !('cx' in clip.vars)) return false;
+    const v = clip.vars;
+    const m = this.camera.transform._mat;
+    // world size of a unit in view space, scales the offset steps with the zoom
+    const r = 1 / (this.camera.transform._currentScale() || 1);
+    if (type === 'wheel') {
+      clip.set({ offset: v.offset + data.deltaY * 0.0005 * r });
+    } else if (type === 'drag') {
+      if (data.buttons & 2) clip.set({ offset: v.offset + data.dy * 0.0002 * r });
+      if (data.buttons & 1) {
+        const a = 0.3 * data.dy * DEG2RAD, b = 0.3 * data.dx * DEG2RAD;
+        const n = [v.normal.x, v.normal.y, v.normal.z];
+        // to view space, rotate like Transform.rotate(a, b), back with the transpose
+        let p = [0, 1, 2].map((i) => m[i * 4] * n[0] + m[i * 4 + 1] * n[1] + m[i * 4 + 2] * n[2]);
+        p = [Math.cos(b) * p[0] + Math.sin(b) * p[2], p[1], -Math.sin(b) * p[0] + Math.cos(b) * p[2]];
+        p = [p[0], Math.cos(a) * p[1] - Math.sin(a) * p[2], Math.sin(a) * p[1] + Math.cos(a) * p[2]];
+        const w = [0, 1, 2].map((j) => m[j] * p[0] + m[4 + j] * p[1] + m[8 + j] * p[2]);
+        const l = Math.hypot(...w) || 1;
+        clip.set({ normal: { x: w[0] / l, y: w[1] / l, z: w[2] / l } });
+      }
+    } else if (type === 'dblclick') {
+      this.pickPosition(data.x, data.y).then((pos) => {
+        if (pos) clip.set({ cx: pos[0], cy: pos[1], cz: pos[2], offset: 0 });
+      });
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  /** World position of the drawn surface under CSS pixel (x, y) of the canvas, or null. */
+  async pickPosition(x, y) {
+    if (!this.device || !this.camera._mvp || this._picking) return null;
+    const w = this.width, h = this.height;
+    const rect = this.canvas.getBoundingClientRect();
+    const px = Math.floor(x * w / rect.width), py = Math.floor(y * h / rect.height);
+    if (!w || !h || px < 0 || py < 0 || px >= w || py >= h) return null;
+    this._picking = true;
+    try {
+      const device = this.device;
+      if (!this._pickTex || this._pickTex.width !== w || this._pickTex.height !== h) {
+        if (this._pickTex) { this._pickTex.destroy(); this._pickDepth.destroy(); }
+        this._pickTex = device.createTexture({ size: [w, h], format: SELECT_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+        this._pickDepth = device.createTexture({ size: [w, h], format: DEPTH_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      }
+      this.renderSelectInto(this._pickTex, this._pickDepth);
+      const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: this._pickTex, origin: { x: px, y: py } },
+        { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+      device.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      const data = new Uint32Array(buf.getMappedRange().slice(0));
+      buf.destroy();
+      if (!data[0]) return null;
+      const z = new Float32Array(data.buffer)[1];
+      const inv = mat4Inv(this.camera._mvp);
+      const q = [2 * (px + 0.5) / w - 1, 1 - 2 * (py + 0.5) / h, z, 1];
+      const p = [0, 1, 2, 3].map((i) => inv[i * 4] * q[0] + inv[i * 4 + 1] * q[1] + inv[i * 4 + 2] * q[2] + inv[i * 4 + 3] * q[3]);
+      return [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+    } finally {
+      this._picking = false;
+    }
+  }
+
   renderSelectInto(colorTexture, depthTexture) {
     if (!this.device || !this.computeDAG) return;
     if (!colorTexture || !depthTexture) return;
@@ -1982,6 +2068,7 @@ class RenderEngine {
     this._teardownThemeObserver();
     if (this.input) this.input.dispose();
     if (this.interactions) this.interactions.dispose();
+    if (this._pickTex) { this._pickTex.destroy(); this._pickDepth.destroy(); this._pickTex = null; }
     if (this.toolbar) this.toolbar.dispose();
     if (this.depthTexture) this.depthTexture.destroy();
     if (this.msaaTexture) this.msaaTexture.destroy();

@@ -57,7 +57,8 @@ class GuiParam:
         shrink.bind(mesh_uniform, "shrink")
     """
 
-    def __init__(self, kind, label, *, default, options=None, min=None, max=None, step=None):
+    def __init__(self, kind, label, *, default, options=None, min=None, max=None, step=None,
+                 folder=None):
         self.kind = kind          # "dropdown" | "slider" | "checkbox"
         self.label = label
         self.default = default
@@ -65,6 +66,7 @@ class GuiParam:
         self.min = min
         self.max = max
         self.step = step
+        self.folder = folder      # panel folder, default: label
         self._bindings = []       # [(ref, field_name)]
         self._effects = []        # [(ref, field_name, {option_val: write_val})]
 
@@ -156,7 +158,7 @@ class GuiParam:
 
         if not writes:
             return None
-        return gui_interaction(self.label, [control], writes)
+        return gui_interaction(self.folder or self.label, [control], writes)
 
 
 def _values_to_js_expr(values_dict, var_name):

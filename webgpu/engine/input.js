@@ -58,6 +58,9 @@ class InputHandler {
     this._onTouchEnd = this._onTouchEnd.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
     this.onReset = null;
+    // (type, data) => true if handled; ctrl gestures not handled go to the host
+    this.ctrlGesture = null;
+    this._isCtrlDrag = false;
 
     // focusable so keys reach the canvas only after clicking into it
     if (canvas.tabIndex < 0) canvas.tabIndex = 0;
@@ -189,7 +192,9 @@ class InputHandler {
     this._moved = false;
     // ctrl/alt are reserved for the host and never start a camera gesture.
     const hostModified = ev.ctrlKey || ev.altKey;
-    if (!hostModified && ev.button === 0 && !ev.shiftKey) {
+    if (ev.ctrlKey && !ev.altKey && this.ctrlGesture) {
+      this._isCtrlDrag = true;
+    } else if (!hostModified && ev.button === 0 && !ev.shiftKey) {
       this._isRotating = true;
     } else if (!hostModified && (ev.button === 1 || (ev.button === 0 && ev.shiftKey))) {
       this._isPanning = true;
@@ -199,6 +204,7 @@ class InputHandler {
 
   _onPointerUp(ev) {
     const wasGesture = this._isRotating || this._isPanning;
+    this._isCtrlDrag = false;
     this._isRotating = false;
     this._isPanning = false;
     // Apply any pending coalesced drag before the gesture ends, so the final
@@ -236,6 +242,11 @@ class InputHandler {
       this.onRender();
       return;
     }
+    if (this._isCtrlDrag) {
+      this._moved = true;
+      if (this.ctrlGesture('drag', { buttons: ev.buttons, dx: dpr * ev.movementX, dy: dpr * ev.movementY })) return;
+      this._isCtrlDrag = false;
+    }
     if (this._isPanning) {
       this._moved = true;
       t.translate(0.01 * dpr * ev.movementX, -0.01 * dpr * ev.movementY);
@@ -260,6 +271,7 @@ class InputHandler {
 
   _onWheel(ev) {
     ev.preventDefault();
+    if (ev.ctrlKey && !ev.altKey && this.ctrlGesture && this.ctrlGesture('wheel', { deltaY: ev.deltaY })) return;
     if (this._eventSink && (ev.ctrlKey || ev.altKey)) {
       this._forward('wheel', ev);
       return;
@@ -271,6 +283,10 @@ class InputHandler {
   }
 
   _onDblClick(ev) {
+    if (ev.ctrlKey && !ev.altKey && this.ctrlGesture) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (this.ctrlGesture('dblclick', { x: ev.clientX - rect.left, y: ev.clientY - rect.top })) return;
+    }
     if (this._eventSink) this._forward('dblclick', ev);
     if (!this.getPositionFn) return;
     const rect = this.canvas.getBoundingClientRect();

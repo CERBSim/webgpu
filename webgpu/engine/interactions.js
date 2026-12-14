@@ -1,14 +1,34 @@
 // Interactions — GUI controls that update uniform buffers and trigger compute/render
 
+// Fixed order of the top-level panel folders; others follow in creation order.
+const FOLDER_ORDER = ['Function', 'Time', 'Colormap', 'Display', 'Clipping', 'View', 'Settings'];
+
+function _folderRank(title) {
+  const i = FOLDER_ORDER.indexOf(title);
+  return i < 0 ? FOLDER_ORDER.length : i;
+}
+
 /**
- * Get an existing child folder by title, or create a new one.
- * Prevents duplicate folders when multiple renderers export the same interaction type.
+ * Get an existing folder by title, or create it. `title` may be a path
+ * ('Display/Isolines') of nested folders.
  */
 function getOrCreateFolder(pane, title, { open = false } = {}) {
-  for (const f of pane.children) {
-    if (f.title === title && typeof f.addBinding === 'function') return f;
-  }
-  return pane.addFolder({ title, expanded: open });
+  const parts = title.split('/');
+  let parent = pane;
+  parts.forEach((part, depth) => {
+    const leaf = depth === parts.length - 1;
+    let folder = parent.children.find((f) => f.title === part && typeof f.addBinding === 'function');
+    if (!folder) {
+      const params = { title: part, expanded: leaf && open };
+      if (depth === 0) {
+        const rank = _folderRank(part);
+        params.index = parent.children.filter((f) => _folderRank(f.title) <= rank).length;
+      }
+      folder = parent.addFolder(params);
+    }
+    parent = folder;
+  });
+  return parent;
 }
 
 // ---------------------------------------------------------------------------
@@ -30,26 +50,97 @@ interactionHandlers.time_animation = function (engine, interaction, gui) {
   const nFrames = targets.length > 0 ? targets[0].frames.length : 0;
   if (nFrames === 0) return;
 
-  const state = { time: 0 };
+  const state = {
+    time: Math.max(0, Math.min(nFrames - 1, cfg.t || 0)),
+    animate: !!cfg.animate,
+    speed: cfg.speed ?? 2,
+    interpolate: !!cfg.interpolate,
+    loop: cfg.loop !== false,
+  };
+
+  const floats = new Map();  // frame id -> Float32Array copy (for blending)
+  function frameFloats(id) {
+    let f = floats.get(id);
+    if (!f) {
+      const data = engine.frameBuffers.get(id);
+      const u8 = data instanceof ArrayBuffer
+        ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      f = new Float32Array(u8.byteLength / 4);
+      new Uint8Array(f.buffer).set(u8);
+      floats.set(id, f);
+    }
+    return f;
+  }
 
   function applyFrame() {
-    const i = Math.max(0, Math.min(nFrames - 1, Math.round(state.time)));
-    for (const t of targets) {
-      const buf = engine.buffers.get(t.buffer_id);
-      const data = engine.frameBuffers.get(t.frames[i]);
-      if (buf && data) {
-        engine.device.queue.writeBuffer(buf, 0, data);
+    const t = Math.max(0, Math.min(nFrames - 1, state.time));
+    const i = Math.floor(t);
+    const frac = state.interpolate && i + 1 < nFrames ? t - i : 0;
+    for (const tgt of targets) {
+      const buf = engine.buffers.get(tgt.buffer_id);
+      if (!buf) continue;
+      let data;
+      if (frac > 1e-6) {
+        const a = frameFloats(tgt.frames[i]), b = frameFloats(tgt.frames[i + 1]);
+        data = new Float32Array(a.length);
+        for (let k = 0; k < a.length; k++) data[k] = a[k] + (b[k] - a[k]) * frac;
+      } else {
+        data = engine.frameBuffers.get(tgt.frames[i]);
       }
+      if (!data) continue;
+      engine.device.queue.writeBuffer(buf, 0, data);
+      // compute passes reading the data (clipping, vectors) re-run
+      if (engine.computeDAG) engine.computeDAG.markDirty(tgt.buffer_id);
     }
     engine.render();
   }
 
-  const folder = getOrCreateFolder(gui, cfg.label || 'Animation', { open: !!cfg.open });
-  folder.addBinding(state, 'time', { label: 'Frame', min: 0, max: nFrames - 1, step: 1 })
-        .on('change', applyFrame);
+  let ticking = false;
+  const folder = getOrCreateFolder(gui, cfg.label || 'Time', { open: !!cfg.open });
+  const frameCtl = folder.addBinding(state, 'time', { label: 'Frame', min: 0, max: nFrames - 1, step: 0.01 })
+    .on('change', () => { if (!ticking) applyFrame(); });
 
-  // Apply initial frame so the canvas matches frame 0 on load.
+  let raf = null, last = 0;
+  function tick(now) {
+    if (!state.animate) { raf = null; return; }
+    state.time += (now - last) / 1000 * state.speed;
+    last = now;
+    // without interpolation the last frame is shown for a full frame duration too
+    const end = state.interpolate ? nFrames - 1 : nFrames;
+    if (state.time >= end) {
+      if (state.loop) state.time = state.time % end;
+      else { state.time = nFrames - 1; state.animate = false; updatePlay(); }
+    }
+    ticking = true;
+    frameCtl.refresh();
+    ticking = false;
+    applyFrame();
+    raf = requestAnimationFrame(tick);
+  }
+  function startLoop() {
+    if (raf == null && state.animate) {
+      last = performance.now();
+      raf = requestAnimationFrame(tick);
+    }
+  }
+
+  const playBtn = folder.addButton({ title: 'Play', index: 0 });
+  function updatePlay() { playBtn.title = state.animate ? 'Pause' : 'Play'; }
+  playBtn.on('click', () => {
+    state.animate = !state.animate;
+    // restart from the beginning after a run without loop ended on the last frame
+    if (state.animate && !state.loop && state.time >= nFrames - 1) state.time = 0;
+    updatePlay();
+    startLoop();
+  });
+  updatePlay();
+  folder.addBinding(state, 'speed', { label: 'Speed', min: 0.1, max: 20, step: 0.1 });
+  folder.addBinding(state, 'interpolate', { label: 'Interpolate' }).on('change', applyFrame);
+  folder.addBinding(state, 'loop', { label: 'Loop' });
+
+  // Apply the initial frame so the canvas matches `t` on load.
   applyFrame();
+  startLoop();
 };
 
 // --- Generic GUI ---
@@ -57,11 +148,11 @@ interactionHandlers.time_animation = function (engine, interaction, gui) {
 //   label: string,
 //   vars: { name: defaultValue, ... },
 //   controls: [{kind, var, name, visible_if?, ...kindOpts}],
-//     kind: 'checkbox'|'slider'|'dropdown'|'button'|'interval'|'point3d'|'color'|'monitor'
+//     kind: 'checkbox'|'slider'|'number'|'dropdown'|'button'|'buttons'|'interval'|'point3d'|'color'|'monitor'
 //   visible_if?: string,    // JS expr over vars; hides the folder if falsy
 //   writes: [{
 //     targets: [{buffer_id, offset, dtype: 'f32'|'u32'|'i32'} | {var}],
-//     expr?: string,        // JS expr over vars + t (seconds since loop start)
+//     expr?: string,        // JS expr over vars + t (seconds since loop start) + engine
 //                           // May return a TypedArray/ArrayBuffer for bulk writes.
 //     value?: any,          // constant (used if expr absent)
 //     when?: string,        // JS expr; if falsy, skip
@@ -85,7 +176,7 @@ interactionHandlers.gui = function (engine, interaction, gui) {
     const decl = keys.length
       ? `const {${keys.join(',')}} = __v;`
       : '';
-    return new Function('__v', 't', `${decl} return (${expr});`);
+    return new Function('__v', 't', 'engine', `${decl} return (${expr});`);
   }
 
   const compiled = writes.map(w => ({
@@ -94,6 +185,7 @@ interactionHandlers.gui = function (engine, interaction, gui) {
     whenFn: compile(w.when),
     value: w.value,
     trigger: w.trigger,
+    init: !!w.init,
   }));
 
   function dtypeArray(dtype, v) {
@@ -105,10 +197,15 @@ interactionHandlers.gui = function (engine, interaction, gui) {
   // Returns the names of vars set by `{var}` targets.
   function executeWrite(w, t) {
     const changed = [];
-    if (w.whenFn && !w.whenFn(vars, t)) return changed;
-    const v = w.exprFn ? w.exprFn(vars, t) : w.value;
+    if (w.whenFn && !w.whenFn(vars, t, engine)) return changed;
+    const v = w.exprFn ? w.exprFn(vars, t, engine) : w.value;
     if (v == null) return changed;
     for (const tgt of w.targets) {
+      if (tgt.folder !== undefined && tgt.folder !== cfg.label) {
+        const folder = engine.guiFolders && engine.guiFolders[tgt.folder];
+        if (folder) folder.set({ [tgt.var]: v });
+        continue;
+      }
       if (tgt.var !== undefined) {
         vars[tgt.var] = (typeof v === 'object') ? structuredClone(v) : v;
         changed.push(tgt.var);
@@ -117,6 +214,16 @@ interactionHandlers.gui = function (engine, interaction, gui) {
       if (tgt.dtype === 'pass_enable') {
         const pass = engine.renderPassObjects.find(p => p.id === tgt.buffer_id);
         if (pass) pass.enabled = !!v;
+        continue;
+      }
+      if (tgt.dtype === 'instance_count' || tgt.dtype === 'vertex_count') {
+        const pass = engine.renderPassObjects.find(p => p.id === tgt.buffer_id);
+        if (pass) pass[tgt.dtype === 'vertex_count' ? 'vertexCount' : 'instanceCount'] = v;
+        continue;
+      }
+      if (tgt.texture_id !== undefined) {
+        const tex = engine.textures.get(tgt.texture_id);
+        if (tex) engine.device.queue.writeTexture({ texture: tex }, v, { bytesPerRow: 4 * tgt.width }, [tgt.width, tgt.height]);
         continue;
       }
       const buf = engine.buffers.get(tgt.buffer_id);
@@ -213,7 +320,19 @@ interactionHandlers.gui = function (engine, interaction, gui) {
   for (const c of controls) {
     const label = c.name || c.var;
     let api;
-    if (c.kind === 'button') {
+    if (c.kind === 'separator') {
+      container.addBlade({ view: 'separator' });
+      continue;
+    } else if (c.kind === 'buttons') {
+      // row of buttons; the var is set to the clicked index (triggers also on repeated clicks)
+      vars[c.var] = Number(vars[c.var] ?? -1);
+      api = container.addBlade({ view: 'buttongrid', size: [c.options.length, 1], label: label,
+        cells: (x) => ({ title: c.options[x] }) });
+      api.on('click', (ev) => {
+        vars[c.var] = ev.index[0];
+        onVarChange(c.var);
+      });
+    } else if (c.kind === 'button') {
       vars[c.var] = Number(vars[c.var] ?? 0);
       api = container.addButton({ title: label });
       api.on('click', () => {
@@ -228,6 +347,11 @@ interactionHandlers.gui = function (engine, interaction, gui) {
       } else if (c.kind === 'slider') {
         vars[c.var] = Number(vars[c.var] ?? c.min);
         params = { label, min: c.min, max: c.max, step: c.step || 0.01 };
+      } else if (c.kind === 'number') {
+        // unbounded text field; no step, Tweakpane would round typed values to it
+        vars[c.var] = Number(vars[c.var] ?? 0);
+        params = { label, format: (v) => String(Number(Number(v).toPrecision(6))) };
+        if (c.step) params.keyScale = params.pointerScale = c.step;
       } else if (c.kind === 'dropdown') {
         params = { label, options: c.options };
       } else if (c.kind === 'interval') {
@@ -248,13 +372,37 @@ interactionHandlers.gui = function (engine, interaction, gui) {
         continue;
       }
       api = container.addBinding(vars, c.var, params);
-      if (c.kind !== 'monitor') api.on('change', () => onVarChange(c.var));
+      if (c.kind !== 'monitor') api.on('change', () => {
+        // `clears`: a manual edit switches that checkbox var off (e.g. autoscale)
+        if (!refreshing && c.clears && vars[c.clears]) {
+          vars[c.clears] = false;
+          refreshVars([c.clears]);
+        }
+        onVarChange(c.var);
+      });
       if (!bindings.has(c.var)) bindings.set(c.var, []);
       bindings.get(c.var).push(api);
     }
     if (c.visible_if) visibility.push({ api, fn: compile(c.visible_if) });
   }
   updateVisibility();
+  for (const w of compiled) if (w.init) executeWrite(w, 0);
+  ensureLoop();  // per-frame writes active from the start (e.g. animation on)
+
+  // lets the engine (e.g. ctrl gestures on the clipping plane) set vars like the panel does
+  const api = (engine.guiFolders ??= {})[cfg.label] = {
+    vars,
+    set(updates) {
+      Object.assign(vars, updates);
+      const seen = new Set();
+      for (const name of Object.keys(updates)) runTriggers(name, seen);
+      for (const name of Object.keys(updates)) seen.add(name);
+      afterChange(seen);
+      engine.render();
+      ensureLoop();
+    },
+  };
+
 };
 
 // ---------------------------------------------------------------------------
@@ -272,6 +420,7 @@ class Interactions {
     if (this.gui && key === this._key) return;
     const expanded = this._expandedState();
     this.dispose();
+    this.engine.guiFolders = {};
     if (!interactions || interactions.length === 0) return;
     this._key = key;
 

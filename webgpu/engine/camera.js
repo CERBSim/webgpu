@@ -290,6 +290,7 @@ class Camera {
 
     const modelView = mat4Mul(view, this.transform.mat);
     const modelViewProj = mat4Mul(proj, modelView);
+    this._mvp = modelViewProj;
     const normalMat = mat4Inv(modelView);
 
     // --- Rotation matrix: normalized columns of upper-left 3x3 of modelView ---

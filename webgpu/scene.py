@@ -1033,6 +1033,8 @@ class Scene:
         t = self.options.camera.transform
         t._mat = np.array(list(payload["matrix"]), dtype=float).reshape(4, 4)
         t._center = np.array(list(payload["center"]), dtype=float)
+        if payload.get("orthographic") is not None:
+            self.options.camera.orthographic = bool(payload["orthographic"])
         return True
 
     def _apply_camera_from_js(self, payload):

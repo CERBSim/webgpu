@@ -24,25 +24,29 @@ class Target:
 
 @dataclass
 class VarTarget:
-    """Write target that sets a gui var instead of a GPU buffer (e.g. for a Monitor)."""
+    """Write target that sets a gui var instead of a GPU buffer (e.g. for a Monitor).
+    ``folder`` sets the var of another panel folder (cascading its triggers)."""
 
     var: str
+    folder: str | None = None
 
     def to_dict(self):
-        return {"var": self.var}
+        return {"var": self.var, **({"folder": self.folder} if self.folder else {})}
 
 
 @dataclass
 class _Control:
     visible_if: str | None = field(default=None, kw_only=True)  # JS predicate over vars
+    clears: str | None = field(default=None, kw_only=True)  # checkbox var a manual edit switches off
 
     def initial(self):
         return self.default
 
     def _dict(self, kind, **opts):
         d = {"kind": kind, "var": self.var, "name": self.name or self.var, **opts}
-        if self.visible_if is not None:
-            d["visible_if"] = self.visible_if
+        for key in ("visible_if", "clears"):
+            if getattr(self, key) is not None:
+                d[key] = getattr(self, key)
         return d
 
 
@@ -70,6 +74,31 @@ class Slider(_Control):
 
     def to_dict(self):
         return self._dict("slider", min=self.min, max=self.max, step=self.step)
+
+
+@dataclass
+class NumberInput(_Control):
+    """Unbounded number field; ``step`` only sets the arrow-key / drag increment."""
+
+    var: str
+    name: str | None = None
+    default: float = 0.0
+    step: float | None = None
+
+    def to_dict(self):
+        return self._dict("number", **({"step": self.step} if self.step else {}))
+
+
+@dataclass
+class Separator(_Control):
+    var: str = "_sep"
+    name: str | None = None
+
+    def initial(self):
+        return None
+
+    def to_dict(self):
+        return {"kind": "separator", "var": self.var}
 
 
 @dataclass
@@ -171,9 +200,11 @@ class Write:
     value: Any = None             # constant (used if expr is None)
     when: str | None = None       # JS predicate; if falsy, skip write
     trigger: str | None = None    # var name; one-shot on change instead of per-frame
+    init: bool = False            # also run once when the panel is set up
 
     def to_dict(self):
         d = {"targets": [t.to_dict() for t in self.targets]}
+        if self.init: d["init"] = True
         if self.expr is not None: d["expr"] = self.expr
         if self.value is not None: d["value"] = self.value
         if self.when is not None: d["when"] = self.when

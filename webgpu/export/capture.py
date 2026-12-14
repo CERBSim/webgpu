@@ -1,5 +1,10 @@
 """Capture an initialized Scene into ExportScene format."""
 
+import json
+import math
+
+import numpy as np
+
 from .format import (
     ExportScene,
     ExportRenderPass,
@@ -46,8 +51,11 @@ def _capture(scene, live: bool, id_allocator=None):
     options = scene.options
 
     for obj in scene.render_objects:
-        if not obj.active:
+        if not obj.exportable:
             continue
+        if not obj.active:
+            # exported to be switched on in the engine, the scene skipped its update
+            obj._update_and_create_render_pipeline(options)
         _capture_renderer(obj, options, registry, render_passes, compute_passes)
 
     # Sort: opaque first, transparent second
@@ -106,7 +114,7 @@ def _capture_renderer(obj, options, registry, render_passes, compute_passes):
 
     if isinstance(obj, MultipleRenderer):
         for child in obj.render_objects:
-            if child.active:
+            if child.exportable:
                 _capture_renderer(child, options, registry, render_passes, compute_passes)
     elif isinstance(obj, Renderer):
         if obj.n_vertices > 0 and obj.n_instances > 0:
@@ -190,6 +198,7 @@ def _export_camera(camera, options, registry) -> dict:
     return {
         "matrix": t._mat.flatten().tolist(),
         "center": t._center.tolist() if hasattr(t._center, 'tolist') else list(t._center),
+        "orthographic": bool(camera.orthographic),
         "buffer_id": camera_buf_id,
     }
 
@@ -245,48 +254,60 @@ def _finalize_registry(registry, live: bool = False):
         )
 
 
-def _clipping_gui_interaction(buf_id, clip):
-    """Emit a generic gui interaction for clipping plane controls."""
+def _clipping_gui_interaction(buf_id, clip, bounding_box=None):
+    """Clipping folder: plane through center + offset * normal, the normal side is cut away.
+    The offset slider spans the bounding box; X/Y/Z (again: flip), View and Flip set the normal."""
     from .format import Interaction
     cx, cy, cz = [float(v) for v in clip.center]
     radius = float(clip.radius)
     mode = int(clip.mode)
     # When clipping is disabled by default, use PLANE mode (1) when enabled via GUI
     enabled_mode = mode if mode != 0 else 1
+    r = 1.0
+    if bounding_box is not None:
+        pmin, pmax = bounding_box
+        r = 0.5 * sum((float(b) - float(a)) ** 2 for a, b in zip(pmin, pmax)) ** 0.5 or 1.0
+    r = max(r, abs(float(clip.offset)))
     # The expr packs the full 48-byte ClippingUniforms struct:
     #   plane (vec4<f32>): nx, ny, nz, d
     #   sphere (vec4<f32>): cx, cy, cz, radius
     #   mode (u32) + padding (u32 * 3)
     pack_expr = (
         f"(() => {{"
-        f" let Nx=nx,Ny=ny,Nz=nz;"
+        f" let Nx=normal.x,Ny=normal.y,Nz=normal.z;"
         f" const l=Math.sqrt(Nx*Nx+Ny*Ny+Nz*Nz);"
         f" if(l>1e-12){{Nx/=l;Ny/=l;Nz/=l;}}else{{Nx=0;Ny=0;Nz=-1;}}"
-        f" const cx={cx}+Nx*offset,cy={cy}+Ny*offset,cz={cz}+Nz*offset;"
-        f" const d=-(cx*Nx+cy*Ny+cz*Nz);"
+        f" const Cx=cx+Nx*offset,Cy=cy+Ny*offset,Cz=cz+Nz*offset;"
+        f" const d=-(Cx*Nx+Cy*Ny+Cz*Nz);"
         f" const ab=new ArrayBuffer(48);"
         f" const f=new Float32Array(ab),u=new Uint32Array(ab);"
         f" f[0]=Nx;f[1]=Ny;f[2]=Nz;f[3]=d;"
-        f" f[4]=cx;f[5]=cy;f[6]=cz;f[7]={radius};"
+        f" f[4]=Cx;f[5]=Cy;f[6]=Cz;f[7]={radius};"
         f" u[8]=enabled?{enabled_mode}:0;"
         f" return ab;}})()"
+    )
+    set_normal = (
+        "action <= 2 ? (() => { const a = 'xyz'[action], n = {x: 0, y: 0, z: 0};"
+        " n[a] = normal[a] > 0.9 ? -1 : 1; return n; })()"
+        " : action === 3 ? engine.viewDirection() : {x: -normal.x, y: -normal.y, z: -normal.z}"
     )
     return Interaction(
         type="gui", buffer_id=buf_id, config={
             "label": "Clipping",
             "vars": {
-                "nx": float(clip.normal[0]),
-                "ny": float(clip.normal[1]),
-                "nz": float(clip.normal[2]),
+                "normal": {"x": float(clip.normal[0]), "y": float(clip.normal[1]), "z": float(clip.normal[2])},
                 "offset": float(clip.offset),
                 "enabled": mode != 0,
+                "cx": cx, "cy": cy, "cz": cz,
+                "action": -1,
             },
             "controls": [
                 {"kind": "checkbox", "var": "enabled", "name": "Enabled"},
-                {"kind": "slider", "var": "nx", "name": "Normal X", "min": -1, "max": 1, "step": 0.01},
-                {"kind": "slider", "var": "ny", "name": "Normal Y", "min": -1, "max": 1, "step": 0.01},
-                {"kind": "slider", "var": "nz", "name": "Normal Z", "min": -1, "max": 1, "step": 0.01},
-                {"kind": "slider", "var": "offset", "name": "Offset", "min": -2, "max": 2, "step": 0.01},
+                {"kind": "buttons", "var": "action", "name": "Normal",
+                 "options": ["X", "Y", "Z", "View", "Flip"]},
+                {"kind": "point3d", "var": "normal", "name": " ", "axis": {"min": -1, "max": 1, "step": 0.01}},
+                {"kind": "slider", "var": "offset", "name": "Offset", "min": -r, "max": r,
+                 "step": 10 ** math.floor(math.log10(r / 200))},
             ],
             "writes": [
                 {
@@ -294,52 +315,164 @@ def _clipping_gui_interaction(buf_id, clip):
                     "expr": pack_expr,
                     "trigger": "*",
                 },
+                # flip keeps the plane in place, the other buttons put it through the center
+                {"targets": [{"var": "offset"}], "expr": "action === 4 ? -offset : 0", "trigger": "action"},
+                {"targets": [{"var": "normal"}], "expr": set_normal, "trigger": "action"},
+                {"targets": [{"var": "enabled"}], "value": True, "trigger": "action"},
             ],
         },
     )
 
 
-def _colormap_gui_interaction(buf_id, cmap):
-    """Emit a generic gui interaction for colormap range controls."""
+def _view_gui_interaction(scene, registry):
+    """View folder: light (written to the light uniform) and background color."""
+    from ..light import LightUniforms
+    from ..view_settings import LightSettings, ViewOptions
+    from .gui import Checkbox, Color, Slider, Target, Write, gui_interaction
+
+    settings = getattr(scene, "view_settings", None)
+    light = getattr(settings, "light", None) or LightSettings()
+    view = getattr(settings, "view", None) or ViewOptions()
+    controls, writes = [], []
+    uniforms = scene.options.light.uniforms
+    key = id(getattr(uniforms, "_buffer", None))
+    if uniforms is not None and key in registry._buffers:
+        buf_id = registry._buffers[key][0]
+        for var, name, vmax, step in (("ambient", "Ambient", 1, 0.01), ("diffuse", "Diffuse", 1, 0.01),
+                                      ("specular", "Specular", 1, 0.01), ("shininess", "Shininess", 128, 1)):
+            controls.append(Slider(var, name, default=float(getattr(light, var)), min=0, max=vmax, step=step))
+            offset = getattr(LightUniforms, var).offset
+            writes.append(Write([Target(buf_id, offset, "f32")], expr=var, trigger=var))
+    bg = view.background
+    controls += [
+        Checkbox("custom_background", "Background", default=bg is not None),
+        Color("background", "Color", default=tuple(bg[:3]) if bg is not None else (1.0, 1.0, 1.0),
+              visible_if="custom_background"),
+    ]
+    expr = ("(engine.setClearColor(custom_background ? [background.r, background.g, background.b, 1] : null),"
+            " null)")
+    writes += [Write([], expr=expr, trigger="custom_background", init=bg is not None),
+               Write([], expr=expr, trigger="background")]
+    return gui_interaction("View", controls, writes)
+
+
+def _colormap_gui_interaction(buf_id, cmap, registry, colorbar=None):
+    """Colormap folder: range with autoscale, colormap, discrete colors, colorbar.
+
+    Other folders propose an autoscaled range by setting ``amin``/``amax`` (e.g. on a component
+    switch), applied while ``autoscale`` is on; editing Min/Max switches it off.
+    """
     from .format import Interaction
+    from ..colormap import _colormaps
 
-    lo = float(cmap.minval)
-    hi = float(cmap.maxval)
+    lo, hi = float(cmap.minval), float(cmap.maxval)
+    step = (hi - lo if hi != lo else 1.0) / 100.0
+    names = list(_colormaps)
+    name = cmap.name if cmap.name in names else None
+    if name is None:
+        names.append("custom")
+    vars = {"min": lo, "max": hi, "amin": lo, "amax": hi, "autoscale": bool(cmap.autoscale),
+            "discrete": bool(cmap.discrete), "ncolors": int(cmap.n_colors),
+            "cmap": names.index(name or "custom")}
 
-    # Derive sensible slider range and step from the actual data range.
-    span = hi - lo if hi != lo else 1.0
-    # Slider extends 2x beyond the data range in each direction.
-    slider_min = lo - span
-    slider_max = hi + span
-    step = span / 100.0
+    def target(offset, dtype="f32"):
+        return [{"buffer_id": buf_id, "offset": offset, "dtype": dtype}]
 
-    return Interaction(
-        type="gui", buffer_id=buf_id, config={
-            "label": "Colormap",
-            "vars": {
-                "min": lo,
-                "max": hi,
-            },
-            "controls": [
-                {"kind": "slider", "var": "min", "name": "Min",
-                 "min": slider_min, "max": slider_max, "step": step},
-                {"kind": "slider", "var": "max", "name": "Max",
-                 "min": slider_min, "max": slider_max, "step": step},
-            ],
-            "writes": [
-                {
-                    "targets": [{"buffer_id": buf_id, "offset": 0, "dtype": "f32"}],
-                    "expr": "min",
-                    "trigger": "min",
-                },
-                {
-                    "targets": [{"buffer_id": buf_id, "offset": 4, "dtype": "f32"}],
-                    "expr": "max",
-                    "trigger": "max",
-                },
-            ],
-        },
+    controls = [
+        {"kind": "checkbox", "var": "autoscale", "name": "Autoscale"},
+        {"kind": "number", "var": "min", "name": "Min", "step": step, "clears": "autoscale"},
+        {"kind": "number", "var": "max", "name": "Max", "step": step, "clears": "autoscale"},
+    ]
+    writes = [
+        {"targets": target(0), "expr": "min", "trigger": "min"},
+        {"targets": target(4), "expr": "max", "trigger": "max"},
+        {"targets": target(8, "u32"), "expr": "discrete ? 1 : 0", "trigger": "discrete"},
+        {"targets": target(12, "u32"), "expr": "Math.round(ncolors)", "trigger": "ncolors"},
+    ]
+    for var, src in (("min", "amin"), ("max", "amax")):
+        for trigger in (src, "autoscale"):
+            writes.append({"targets": [{"var": var}], "expr": src, "when": "autoscale", "trigger": trigger})
+
+    tex = registry._textures.get(id(cmap.texture)) if cmap.texture is not None else None
+    if tex is not None and cmap._texture_size is not None:
+        w, h = cmap._texture_size
+        tables = [_resampled_colormap(_colormaps[n], len(cmap.colors), w * h) for n in names[:len(_colormaps)]]
+        if name is None:
+            tables.append(_resampled_colormap(cmap.colors, len(cmap.colors), w * h))
+        # a custom colormap (list of colors) has no name to reproduce
+        controls.append({"kind": "dropdown", "var": "cmap", "name": "Colormap",
+                         "options": {n: i for i, n in enumerate(names)}})
+        writes.append({"targets": [{"texture_id": tex[0], "width": w, "height": h}],
+                       "expr": f"new Uint8Array({json.dumps(tables)}[cmap])", "trigger": "cmap"})
+
+    controls.append({"kind": "checkbox", "var": "discrete", "name": "Discrete"})
+    controls.append({"kind": "slider", "var": "ncolors", "name": "Colors", "min": 2, "max": 32,
+                     "step": 1, "visible_if": "discrete"})
+    if colorbar is not None:
+        strip = f"render_{colorbar._strip._id}"
+        writes.append({"targets": [{"buffer_id": strip, "dtype": "instance_count"}],
+                       "expr": "2 * Math.round(ncolors)", "trigger": "ncolors"})
+        vars["colorbar"] = True
+        controls.append({"kind": "checkbox", "var": "colorbar", "name": "Colorbar"})
+        ids = [f"render_{o._id}{t}" for o in (colorbar._bg, colorbar._strip, colorbar._labels)
+               for t in ("", "_transparent")]
+        writes.append({"targets": [{"buffer_id": i, "dtype": "pass_enable"} for i in ids],
+                       "expr": "colorbar ? 1 : 0", "trigger": "colorbar"})
+        labels = _colorbar_label_write(colorbar, registry)
+        if labels is not None:
+            writes += [dict(labels, trigger=t) for t in ("min", "max")]
+
+    return Interaction(type="gui", buffer_id=buf_id, config={
+        "label": "Colormap", "vars": vars, "controls": controls, "writes": writes})
+
+
+def _resampled_colormap(colors, n, size):
+    """RGBA bytes of ``colors`` resampled to ``n`` colors, padded to ``size`` texels."""
+    import numpy as np
+
+    c = np.array([list(v)[:3] + [255] * (len(v) < 4) + list(v)[3:4] for v in colors], dtype=float)
+    x = np.linspace(0, 1, len(c))
+    t = np.linspace(0, 1, n)
+    out = np.stack([np.interp(t, x, c[:, k]) for k in range(4)], axis=1)
+    out = np.vstack([out, np.full((size - n, 4), 255.0)])
+    return [int(round(v)) for v in out.ravel()]
+
+
+def _colorbar_label_write(colorbar, registry):
+    """Write regenerating the colorbar tick labels (glyph buffer) from the vars min/max.
+    Numbers are formatted like ``utils.format_number``."""
+    labels = colorbar._labels
+    if colorbar.number_format is not None or labels._header is None or labels.font is None:
+        return None
+    try:
+        buf_id = registry.get_id(labels.buffer)
+    except KeyError:
+        return None
+    import numpy as np
+
+    header = np.frombuffer(labels._header, dtype=np.uint32).tolist()
+    char_map = labels.font.atlas.char_map
+    glyphs = {c: char_map[ord(c)] for c in "0123456789.-+e" if ord(c) in char_map}
+    space = char_map.get(32, 0)
+    n, cap = colorbar.n_ticks, labels.n_instances
+    expr = (
+        "(() => {"
+        f" const H = {header}, M = {json.dumps(glyphs)}, n = {n}, cap = {cap};"
+        " const fmt = (x) => { if (x === 0) return '0'; const a = Math.abs(x);"
+        "   if (a < 1e-2 || a >= 1e3) return x.toExponential(2).replace(/e([+-])(\\d)$/, 'e$10$2');"
+        "   return String(Number(x.toPrecision(3))); };"
+        " const ab = new ArrayBuffer(4 * H.length + 8 * cap), u = new Uint32Array(ab), dv = new DataView(ab);"
+        " u.set(H); let k = 0;"
+        " for (let i = 0; i < n; i++) {"
+        "   const s = fmt(min + i / (n - 1) * (max - min)).slice(0, Math.floor(cap / n));"
+        "   u[1 + 8 * i + 3] = (u[1 + 8 * i + 3] & 0xFFFF0000) | s.length;"
+        "   for (let j = 0; j < s.length; j++, k++) {"
+        "     const o = 4 * H.length + 8 * k;"
+        f"     dv.setUint32(o, i, true); dv.setUint16(o + 4, j, true); dv.setUint16(o + 6, M[s[j]] ?? {space}, true); }} }}"
+        " for (; k < cap; k++) dv.setUint16(4 * H.length + 8 * k + 6, " + str(space) + ", true);"
+        " return ab; })()"
     )
+    return {"targets": [{"buffer_id": buf_id, "offset": 0}], "expr": expr}
 
 
 def _detect_interactions(scene, registry) -> list:
@@ -350,6 +483,18 @@ def _detect_interactions(scene, registry) -> list:
 
     interactions = []
     seen_buf_ids = set()
+    from ..colormap import Colorbar
+    colorbars = {}
+
+    def _find_colorbars(obj):
+        if isinstance(obj, Colorbar):
+            colorbars[id(obj.colormap)] = obj
+        if isinstance(obj, MultipleRenderer):
+            for child in obj.render_objects:
+                _find_colorbars(child)
+
+    for obj in scene.render_objects:
+        _find_colorbars(obj)
 
     def _walk(obj):
         if isinstance(obj, MultipleRenderer):
@@ -371,15 +516,18 @@ def _detect_interactions(scene, registry) -> list:
                     buf_id = registry._buffers[key][0]
                     if buf_id not in seen_buf_ids:
                         seen_buf_ids.add(buf_id)
-                        interactions.append(_clipping_gui_interaction(
-                            buf_id, clip,
-                        ))
+                        bbox = getattr(scene, "bounding_box", None)
+                        # a plane in a flat scene is never cut sensibly: no folder
+                        if bbox is None or abs(float(bbox[1][2]) - float(bbox[0][2])) > 1e-12:
+                            interactions.append(_clipping_gui_interaction(buf_id, clip, bbox))
 
         # Check colormap
         cmap = None
         if hasattr(obj, 'gpu_objects'):
             cmap = getattr(obj.gpu_objects, 'colormap', None)
-        if isinstance(cmap, Colormap) and getattr(cmap, 'uniforms', None) is not None:
+        # discrete color lists color regions, min/max make no sense there
+        regions = isinstance(cmap, Colormap) and cmap.discrete and cmap.name is None
+        if isinstance(cmap, Colormap) and not regions and getattr(cmap, 'uniforms', None) is not None:
             buf = getattr(cmap.uniforms, '_buffer', None)
             if buf is not None:
                 key = id(buf)
@@ -388,11 +536,12 @@ def _detect_interactions(scene, registry) -> list:
                     if buf_id not in seen_buf_ids:
                         seen_buf_ids.add(buf_id)
                         interactions.append(_colormap_gui_interaction(
-                            buf_id, cmap,
+                            buf_id, cmap, registry, colorbars.get(id(cmap)),
                         ))
 
     for obj in scene.render_objects:
         _walk(obj)
+    interactions.append(_view_gui_interaction(scene, registry))
 
     # Renderer-level export hook: let renderers (e.g. Animation) emit their
     # own interactions after all GPU buffers have been registered.
@@ -444,8 +593,16 @@ def _detect_interactions(scene, registry) -> list:
         if inter.type == "gui":
             label = inter.config.get("label")
             if label in gui_by_label:
-                # Merge writes: match by (trigger, expr), extend targets
+                # Merge controls and vars (first wins per var) and writes:
+                # match by (trigger, expr), extend targets
                 first = gui_by_label[label]
+                known = {c.get("var") for c in first.config["controls"]}
+                for c in inter.config.get("controls", []):
+                    if c.get("var") not in known:
+                        first.config["controls"].append(c)
+                        known.add(c.get("var"))
+                for k, v in inter.config.get("vars", {}).items():
+                    first.config["vars"].setdefault(k, v)
                 existing = {(w.get("trigger"), w.get("expr")): w for w in first.config["writes"]}
                 for w in inter.config.get("writes", []):
                     key = (w.get("trigger"), w.get("expr"))
@@ -472,3 +629,4 @@ def _detect_interactions(scene, registry) -> list:
             seen.add(key)
             deduped.append(inter)
     return deduped
+

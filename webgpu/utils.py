@@ -758,11 +758,10 @@ def run_compute_shader(
 def texture_from_data(width, height, data, format, label=""):
     """Create texture from data (bytes or numpy array)"""
     device = get_device()
-    import os
-    extra = TextureUsage.COPY_SRC if os.environ.get("WEBGPU_EXPORTING") else 0
+    # COPY_SRC: scene export reads textures back
     texture = device.createTexture(
         size=[width, height, 1],
-        usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | extra,
+        usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | TextureUsage.COPY_SRC,
         format=format,
         label=label,
     )
