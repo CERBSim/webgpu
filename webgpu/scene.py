@@ -139,6 +139,16 @@ class Scene:
             Path(path).write_bytes(blob)
         return blob
 
+    def to_html(self, filename=None, title="WebGPU scene"):
+        """Standalone HTML page with the render engine and this scene, written to
+        *filename* if given. Needs an initialized scene."""
+        from .export.html import scene_html
+
+        page = scene_html(self.export(), title=title)
+        if filename:
+            pathlib.Path(filename).write_text(page)
+        return page
+
     def save_screenshot(self, filename: str, width=None, height=None, scale=None):
         """Save a screenshot of the current rendered frame to *filename*.
 
