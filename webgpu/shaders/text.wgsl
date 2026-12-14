@@ -95,7 +95,9 @@ fn vertexText(@builtin(vertex_index) vertexId: u32, @builtin(instance_index) cha
         let ndc = u_overlay.corner + gizmo_offset;
         position = vec4f(ndc, 0.005, 1.0);
     } else if (text.apply_camera == 1u) {
+        // anchored in the scene, drawn on top of it
         position = cameraMapPoint(text.pos);
+        position.z = 0.005 * position.w;
     } else {
         position = vec4f(text.pos, 1.0);
     }
