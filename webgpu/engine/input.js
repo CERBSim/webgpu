@@ -56,6 +56,23 @@ class InputHandler {
     this._onTouchStart = this._onTouchStart.bind(this);
     this._onTouchMove = this._onTouchMove.bind(this);
     this._onTouchEnd = this._onTouchEnd.bind(this);
+    this._onKeyDown = this._onKeyDown.bind(this);
+    this.onReset = null;
+
+    // focusable so keys reach the canvas only after clicking into it
+    if (canvas.tabIndex < 0) canvas.tabIndex = 0;
+    canvas.style.outline = 'none';
+    // Notebook shortcuts (lumino, capture phase on document in Notebook 7) skip prevented events:
+    // prevent plain keys on non-editable elements of the widget (canvas, panel buttons) first.
+    // Editable fields put the notebook into edit mode by themselves.
+    this._root = canvas.parentElement && canvas.parentElement !== document.body ? canvas.parentElement : canvas;
+    this._blockKeys = (ev) => {
+      const t = ev.target;
+      if (!(t instanceof Element) || !this._root.contains(t) || t.closest('input, textarea, select, [contenteditable]')) return;
+      if (ev.ctrlKey || ev.altKey || ev.metaKey || ['Escape', 'Tab'].includes(ev.key) || (ev.shiftKey && ev.key === 'Enter')) return;
+      ev.preventDefault();
+    };
+    window.addEventListener('keydown', this._blockKeys, true);
 
     canvas.addEventListener('pointerdown', this._onPointerDown);
     canvas.addEventListener('pointerup', this._onPointerUp);
@@ -68,6 +85,7 @@ class InputHandler {
     canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
     canvas.addEventListener('touchend', this._onTouchEnd);
     canvas.addEventListener('touchcancel', this._onTouchEnd);
+    canvas.addEventListener('keydown', this._onKeyDown);
   }
 
   setEventSink(fn) {
@@ -162,9 +180,8 @@ class InputHandler {
 
   _onPointerDown(ev) {
     ev.preventDefault();
-    // if there is an active field (input) deactivate it by blur (else scroll or so afterwards changes it)
-    const active = document.activeElement;
-    if (active && active !== document.body && active.blur) active.blur();
+    // focusing the canvas also blurs an active input (else scrolling afterwards changes it)
+    this.canvas.focus({ preventScroll: true });
     this._downButton = ev.button;
     this._pressed = true;
     this._downX = ev.clientX;
@@ -265,6 +282,28 @@ class InputHandler {
       this.camera._notify();
       this.onRender();
     }
+  }
+
+  // Arrows rotate, shift+arrows pan, a/s rotate in the view plane, +/- zoom, r resets.
+  _onKeyDown(ev) {
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const t = this.camera.transform;
+    const rot = 0.05 * 180 / Math.PI, pan = 0.05;
+    const dir = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[ev.key];
+    const key = ev.key.toLowerCase();
+    if (dir && ev.shiftKey) t.translate(pan * dir[0], -pan * dir[1]);
+    else if (dir) t.rotate(rot * dir[1], rot * dir[0]);
+    else if (key === 'a' || key === 's') t.rotateZ(key === 'a' ? -rot : rot);
+    else if (ev.key === '+' || ev.key === '=') t.scale(1.1);
+    else if (ev.key === '-') t.scale(1 / 1.1);
+    else if (key === 'r' && this.onReset) { this.onReset(); }
+    else if (ev.key === 'Escape') { this.canvas.blur(); return; }
+    else return;
+    ev.preventDefault();
+    if (key === 'r') return;
+    this.camera._notify();
+    this.onRender();
+    if (this.onGestureEnd) this.onGestureEnd();
   }
 
   // --- Multi-touch gesture handling ---
@@ -388,6 +427,8 @@ class InputHandler {
     c.removeEventListener('touchmove', this._onTouchMove);
     c.removeEventListener('touchend', this._onTouchEnd);
     c.removeEventListener('touchcancel', this._onTouchEnd);
+    c.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keydown', this._blockKeys, true);
   }
 }
 

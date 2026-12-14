@@ -8,6 +8,42 @@ const LIGHT_CLEAR_COLOR = Object.freeze({ r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
 const DARK_CLEAR_COLOR  = Object.freeze({ r: 0.8078, g: 0.8392, b: 0.8667, a: 1.0 });
 const LIGHT_CANVAS_BG = '#ffffff';
 const DARK_CANVAS_BG  = '#ced6dd';
+
+// Toolbar and panel (Tweakpane reads its --tp-* variables from any ancestor) follow the
+// notebook theme: the engine puts wgpu-light / wgpu-dark on the canvas parent.
+const _THEME_CSS = `
+.wgpu-dark {
+  --wgpu-button-bg: rgba(40, 41, 46, 0.75); --wgpu-button-fg: #e8e8ea;
+  --wgpu-button-hover: rgba(70, 72, 80, 0.9); --wgpu-button-shadow: none;
+  --wgpu-popup-bg: rgba(40, 41, 46, 0.85); --wgpu-page-bg: #ced6dd;
+}
+.wgpu-light {
+  --wgpu-button-bg: rgba(250, 250, 252, 0.85); --wgpu-button-fg: #3a3c44;
+  --wgpu-button-hover: rgba(222, 225, 232, 0.95); --wgpu-button-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12);
+  --wgpu-popup-bg: rgba(250, 250, 252, 0.92); --wgpu-page-bg: #fff;
+  --tp-base-background-color: hsl(230, 5%, 94%);
+  --tp-base-shadow-color: hsla(0, 0%, 0%, 0.15);
+  --tp-button-background-color: hsl(230, 7%, 78%);
+  --tp-button-background-color-active: hsl(230, 7%, 63%);
+  --tp-button-background-color-focus: hsl(230, 7%, 68%);
+  --tp-button-background-color-hover: hsl(230, 7%, 73%);
+  --tp-button-foreground-color: hsl(230, 10%, 25%);
+  --tp-container-background-color: hsla(230, 15%, 30%, 0.12);
+  --tp-container-background-color-active: hsla(230, 15%, 30%, 0.24);
+  --tp-container-background-color-focus: hsla(230, 15%, 30%, 0.20);
+  --tp-container-background-color-hover: hsla(230, 15%, 30%, 0.16);
+  --tp-container-foreground-color: hsl(230, 10%, 25%);
+  --tp-groove-foreground-color: hsla(230, 15%, 30%, 0.12);
+  --tp-input-background-color: hsla(230, 15%, 30%, 0.08);
+  --tp-input-background-color-active: hsla(230, 15%, 30%, 0.20);
+  --tp-input-background-color-focus: hsla(230, 15%, 30%, 0.16);
+  --tp-input-background-color-hover: hsla(230, 15%, 30%, 0.12);
+  --tp-input-foreground-color: hsl(230, 10%, 25%);
+  --tp-label-foreground-color: hsla(230, 10%, 25%, 0.75);
+  --tp-monitor-background-color: hsla(230, 15%, 30%, 0.08);
+  --tp-monitor-foreground-color: hsla(230, 10%, 25%, 0.6);
+}
+`;
 const LIGHT_LABEL_COLOR = Object.freeze([0.0, 0.0, 0.0]);
 const DARK_LABEL_COLOR  = Object.freeze([0.9, 0.9, 0.9]);
 const DEPTH_FORMAT = 'depth24plus';
@@ -511,6 +547,7 @@ class RenderEngine {
     // Live-mode host callbacks (optional).
     this._onEvent = descriptor.on_event || null;
     this._onCameraChanged = descriptor.on_camera_changed || null;
+    this._toolbarEnabled = descriptor.toolbar !== false;
     // Host clear color [r,g,b,a] overriding the built-in light/dark color.
     this._clearColorOverride = descriptor.clear_color || null;
 
@@ -690,6 +727,12 @@ class RenderEngine {
       } catch (e) {
         console.warn('[engine] interactions setup failed:', e.message || e);
       }
+    }
+
+    const parent = canvas.parentElement;
+    if (this._toolbarEnabled !== false && parent && parent !== document.body) {
+      this.toolbar = new Toolbar(this, canvas);
+      if (this.input) this.input.onReset = () => this.toolbar.resetView();
     }
 
     // --- Resize handling ---
@@ -913,6 +956,7 @@ class RenderEngine {
       } catch (e) {
         console.warn('[engine] interactions setup in update() failed:', e.message || e);
       }
+      if (this.toolbar) this.toolbar.updatePanelButton();
     }
     // Reconcile the compute DAG with the new pass set (a renderer with a
     // compute pass was toggled on/off, e.g. clip vectors). Without this, a
@@ -1825,6 +1869,14 @@ class RenderEngine {
       const htmlTheme = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme;
       if (htmlTheme === 'dark') return true;
       if (htmlTheme === 'light') return false;
+      const body = document.body;
+      // JupyterLab / Notebook 7
+      const jp = body && body.dataset.jpThemeLight;
+      if (jp === 'true') return false;
+      if (jp === 'false') return true;
+      // VS Code notebook outputs
+      if (body && body.classList.contains('vscode-light')) return false;
+      if (body && (body.classList.contains('vscode-dark') || body.classList.contains('vscode-high-contrast'))) return true;
       // Fall back to OS-level preference
       return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     } catch {
@@ -1834,6 +1886,18 @@ class RenderEngine {
 
   _applyTheme() {
     const dark = this._isDarkMode();
+    this._dark = dark;
+    if (typeof document !== 'undefined' && !document.getElementById('wgpu-theme-style')) {
+      const style = document.createElement('style');
+      style.id = 'wgpu-theme-style';
+      style.textContent = _THEME_CSS;
+      document.head.appendChild(style);
+    }
+    const root = this.canvas && this.canvas.parentElement;
+    if (root && root !== document.body) {
+      root.classList.toggle('wgpu-dark', dark);
+      root.classList.toggle('wgpu-light', !dark);
+    }
     const ov = this._clearColorOverride;
     this.clearColor = ov
       ? { r: ov[0], g: ov[1], b: ov[2], a: ov.length > 3 ? ov[3] : 1.0 }
@@ -1875,9 +1939,11 @@ class RenderEngine {
     } else if (this._themeMediaQuery.addListener) {
       this._themeMediaQuery.addListener(this._onThemeChange);
     }
-    // Also observe data-theme attribute changes (e.g. pydata-sphinx-theme)
+    // Also observe page theme attributes (pydata-sphinx-theme, JupyterLab, VS Code)
     if (document.documentElement && typeof MutationObserver !== 'undefined') {
       this._themeAttrObserver = new MutationObserver(() => {
+        // body classes also change for other reasons (e.g. drag cursors)
+        if (this._isDarkMode() === this._dark) return;
         this._applyTheme();
         this.render();
       });
@@ -1885,6 +1951,12 @@ class RenderEngine {
         attributes: true,
         attributeFilter: ['data-theme'],
       });
+      if (document.body) {
+        this._themeAttrObserver.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-jp-theme-light', 'class'],
+        });
+      }
     }
   }
 
@@ -1910,6 +1982,7 @@ class RenderEngine {
     this._teardownThemeObserver();
     if (this.input) this.input.dispose();
     if (this.interactions) this.interactions.dispose();
+    if (this.toolbar) this.toolbar.dispose();
     if (this.depthTexture) this.depthTexture.destroy();
     if (this.msaaTexture) this.msaaTexture.destroy();
     // In live mode the host owns buffers/textures/samplers and the device.

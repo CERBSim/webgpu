@@ -131,6 +131,18 @@ class Transform {
     });
   }
 
+  // rotation around the view axis
+  rotateZ(ang, center = null) {
+    const r = ang * DEG2RAD;
+    const c = Math.cos(r), s = Math.sin(r);
+    const rotZ = mat4Identity();
+    rotZ[0] = c; rotZ[1] = -s;
+    rotZ[4] = s; rotZ[5] = c;
+    this._withCentering(center, () => {
+      this._mat = mat4Mul(rotZ, this._mat);
+    });
+  }
+
   setCenter(center) {
     const mapped = this.mapPoint(center);
     this.translate(-mapped[0], -mapped[1], -mapped[2]);

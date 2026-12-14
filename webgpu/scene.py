@@ -434,6 +434,7 @@ class Scene:
             "render_passes":  [asdict(p) for p in export.render_passes],
             "compute_passes": [asdict(p) for p in export.compute_passes],
             "interactions":   interactions,
+            "toolbar": self._show_gui_controls,
             "camera": export.camera,
             "light":  export.light,
             "theme": export.theme,

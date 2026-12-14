@@ -41,7 +41,8 @@ def _init_html(scene, width, height, flex=None):
               @media (prefers-color-scheme: dark) {{
                 #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
               }}
-              html[data-theme="dark"] #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
+              html[data-theme="dark"] #{id_}root, body[data-jp-theme-light="false"] #{id_}root,
+              body.vscode-dark #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
             </style>
             <div id='{id_}root'
             style="position: relative; width: min({width}px, 100%); max-width: 100%; overflow: hidden;"
@@ -231,7 +232,8 @@ def _DrawHTMLLazy(scene, width=640, height=600):
       @media (prefers-color-scheme: dark) {{
         #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
       }}
-      html[data-theme="dark"] #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
+      html[data-theme="dark"] #{id_}root, body[data-jp-theme-light="false"] #{id_}root,
+              body.vscode-dark #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
     </style>
     <div id='{id_}root'
          style="position: relative; width: min({width}px, 100%); max-width: 100%; overflow: hidden;"
