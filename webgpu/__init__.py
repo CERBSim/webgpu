@@ -9,6 +9,7 @@ from .gui_param import GuiParam
 from .renderer import Renderer
 from .scene import Scene
 from .labels import Labels
+from .view_settings import ViewSettings
 from .utils import (
     BaseBinding,
     BufferBinding,

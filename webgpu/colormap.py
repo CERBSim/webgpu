@@ -100,6 +100,9 @@ class Colormap(BaseRenderer):
         self.maxval = maxval if maxval is not None else 1
         self.discrete = 0
         self.n_colors = n_colors
+        self.fixed_min = None  # bounds kept while autoscaling
+        self.fixed_max = None
+        self.autoscale_once = False  # stop autoscaling after the first frame
         self.uniforms = None
         self.sampler = None
         self._callbacks = []
@@ -127,6 +130,7 @@ class Colormap(BaseRenderer):
             self._needs_new_texture = False
 
     def set_colormap(self, colormap: list | str):
+        self.name = colormap if isinstance(colormap, str) else None
         if isinstance(colormap, str):
             if colormap in _colormaps:
                 colormap = _colormaps[colormap]
@@ -177,6 +181,9 @@ class Colormap(BaseRenderer):
 
         ts = getattr(self, '_autoscale_ts', None)
         if timestamp is not None and timestamp != ts:
+            if self.autoscale_once and ts is not None:
+                self.autoscale = False
+                return
             self._autoscale_ts = timestamp
             self._autoscale_min = 1e99
             self._autoscale_max = -1e99
@@ -185,6 +192,10 @@ class Colormap(BaseRenderer):
         clean_min, clean_max = _clean_autoscale_range(
             self._autoscale_min, self._autoscale_max
         )
+        if self.fixed_min is not None:
+            clean_min = self.fixed_min
+        if self.fixed_max is not None:
+            clean_max = self.fixed_max
         self.set_min_max(clean_min, clean_max, set_autoscale=False)
 
     def set_min_max(self, minval, maxval, set_autoscale=True):
