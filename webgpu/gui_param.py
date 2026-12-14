@@ -58,7 +58,7 @@ class GuiParam:
     """
 
     def __init__(self, kind, label, *, default, options=None, min=None, max=None, step=None,
-                 folder=None):
+                 folder=None, setting=None):
         self.kind = kind          # "dropdown" | "slider" | "checkbox"
         self.label = label
         self.default = default
@@ -67,6 +67,7 @@ class GuiParam:
         self.max = max
         self.step = step
         self.folder = folder      # panel folder, default: label
+        self.setting = setting    # ViewSettings path, see export.gui._Control
         self._bindings = []       # [(ref, field_name)]
         self._effects = []        # [(ref, field_name, {option_val: write_val})]
 
@@ -97,12 +98,13 @@ class GuiParam:
 
         # Build control
         if self.kind == "dropdown":
-            control = Dropdown(var=var, name=self.label, options=self.options, default=self.default)
+            control = Dropdown(var=var, name=self.label, options=self.options, default=self.default,
+                               setting=self.setting)
         elif self.kind == "slider":
             control = Slider(var=var, name=self.label, default=self.default,
-                           min=self.min, max=self.max, step=self.step or 0.01)
+                           min=self.min, max=self.max, step=self.step or 0.01, setting=self.setting)
         elif self.kind == "checkbox":
-            control = Checkbox(var=var, name=self.label, default=self.default)
+            control = Checkbox(var=var, name=self.label, default=self.default, setting=self.setting)
         else:
             raise ValueError(f"Unknown GuiParam kind: {self.kind}")
 

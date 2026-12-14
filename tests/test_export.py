@@ -69,3 +69,40 @@ def test_export_multiple_renderers(webgpu_env):
     exported = deserialize_scene(blob)
 
     assert len(exported.render_passes) >= 2
+
+
+def test_camera_settings_roundtrip(webgpu_env):
+    """The camera of "Copy as Python" (Euler angles, center, radius, move) reproduces the engine camera."""
+    import re
+    from pathlib import Path
+
+    import webgpu
+    from webgpu.camera import Camera
+    from webgpu.view_settings import CameraSettings
+
+    pmin, pmax = np.zeros(3), np.array([2.0, 1.0, 0.5])
+    cam = Camera()
+    t = cam.transform
+    t.init(pmin, pmax)
+    t.rotate(30, -50)
+    t.rotate_axis("z", 70)
+    t.scale(1.7)
+    t.set_center([0.3, 0.2, 0.1])
+    t.translate(0.2, -0.1, 0)
+    engine = Path(webgpu.__file__).parent / "engine"
+    src = "\n".join((engine / f).read_text() for f in ("camera.js", "interactions.js"))
+    src = re.sub(r"^export .*$", "", src, flags=re.M)
+    out = webgpu_env.page.evaluate(
+        """([src, mat, center, c0, r0]) => {
+             const [Transform, cameraSettings] = new Function(src + '; return [Transform, _cameraSettings];')();
+             const t = new Transform();
+             t._mat = Float64Array.from(mat);
+             t._center = center;
+             return cameraSettings(t, c0, r0);
+           }""",
+        [src, t.mat.flatten().tolist(), list(t._center), (0.5 * (pmin + pmax)).tolist(),
+         0.5 * float(np.linalg.norm(pmax - pmin))])
+    assert set(out) == {"euler_angles", "center", "radius", "transformations"}
+    new = Camera()
+    CameraSettings(**out).apply(new, pmin, pmax)
+    np.testing.assert_allclose(new.transform.mat, t.mat, atol=1e-9)

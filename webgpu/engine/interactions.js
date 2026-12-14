@@ -134,9 +134,33 @@ interactionHandlers.time_animation = function (engine, interaction, gui) {
     startLoop();
   });
   updatePlay();
-  folder.addBinding(state, 'speed', { label: 'Speed', min: 0.1, max: 20, step: 0.1 });
-  folder.addBinding(state, 'interpolate', { label: 'Interpolate' }).on('change', applyFrame);
-  folder.addBinding(state, 'loop', { label: 'Loop' });
+  const ctls = [frameCtl,
+    folder.addBinding(state, 'speed', { label: 'Speed', min: 0.1, max: 20, step: 0.1 }),
+    folder.addBinding(state, 'interpolate', { label: 'Interpolate' }).on('change', applyFrame),
+    folder.addBinding(state, 'loop', { label: 'Loop' })];
+
+  const initial = { ...state };
+  function load(s) {
+    for (const k of Object.keys(initial)) if (k in s) state[k] = s[k];
+    ticking = true;
+    for (const c of ctls) c.refresh();
+    ticking = false;
+    updatePlay();
+    applyFrame();
+    startLoop();
+  }
+  _registerPanelState(engine, {
+    key: 'time:' + (cfg.label || 'Time'),
+    save: () => ({ ...state }),
+    load,
+    reset: () => load(initial),
+    settings(put) {
+      if (!cfg.settings) return;
+      for (const k of ['animate', 'speed', 'interpolate', 'loop'])
+        if (state[k] !== initial[k]) put([cfg.settings, k], state[k]);
+      if (state.time !== initial.time) put([cfg.settings, 't'], Math.round(state.time * 100) / 100);
+    },
+  });
 
   // Apply the initial frame so the canvas matches `t` on load.
   applyFrame();
@@ -403,6 +427,204 @@ interactionHandlers.gui = function (engine, interaction, gui) {
     },
   };
 
+  // Settings folder: only vars of value controls are state (buttons count clicks)
+  const stateVars = controls.filter(c => _VALUE_KINDS.has(c.kind)).map(c => c.var);
+  const pick = (src) => Object.fromEntries(
+    stateVars.filter(k => k in src).map(k => [k, structuredClone(src[k])]));
+  const initial = pick(vars);
+  const settingFns = controls.filter(c => c.setting).map(c => ({
+    path: c.setting,
+    fn: c.setting_expr ? compile(c.setting_expr) : (v) => _settingValue(v[c.var]),
+  }));
+  for (const s of settingFns) s.initial = s.fn(vars, 0, engine);
+  _registerPanelState(engine, {
+    key: 'gui:' + cfg.label,
+    save: () => pick(vars),
+    load: (s) => api.set(pick(s)),
+    reset: () => api.set(structuredClone(initial)),
+    // only changed controls override the Draw settings
+    settings(put) {
+      for (const s of settingFns) {
+        const v = s.fn(vars, 0, engine);
+        if (!_deepEqual(v, s.initial)) put(s.path, v);
+      }
+    },
+  });
+};
+
+// --- Settings ---
+// config: { label, base: Draw settings (non-default), defaults: all settings,
+//           center?, radius?: camera framing of the bounding box }
+// "Copy as Python" puts `settings={...}` reproducing the view on the clipboard.
+
+const _VALUE_KINDS = new Set(['checkbox', 'slider', 'number', 'dropdown', 'interval', 'point3d', 'color']);
+
+function _registerPanelState(engine, state) {
+  (engine.panelStates ??= []).push(state);
+}
+
+function _settingValue(v) {
+  if (v == null || typeof v !== 'object') return v;
+  if ('x' in v) return [v.x, v.y, v.z];
+  // the color picker stores 8 bit
+  if ('r' in v) return ('a' in v ? [v.r, v.g, v.b, v.a] : [v.r, v.g, v.b]).map(x => Math.round(x * 1000) / 1000);
+  if ('min' in v) return [v.min, v.max];
+  return v;
+}
+
+function _deepEqual(a, b) {
+  if (typeof a === 'number' && typeof b === 'number')
+    return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => _deepEqual(a[k], b[k]));
+}
+
+function _pyRepr(v) {
+  if (v == null) return 'None';
+  if (v === true) return 'True';
+  if (v === false) return 'False';
+  if (typeof v === 'number') return String(Number(v.toPrecision(6)));
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(_pyRepr).join(', ') + ']';
+  return '{' + Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${_pyRepr(x)}`).join(', ') + '}';
+}
+
+/** CameraSettings reproducing transform `t`: M = move(d) * R / radius * translate(-center). */
+function _cameraSettings(t, center0, radius0) {
+  const m = t._mat;
+  const s = Math.hypot(m[0], m[4], m[8]);
+  const r = (i, j) => m[i * 4 + j] / s;
+  // R = Rx(a) Ry(b) Rz(c), CameraSettings euler order "XYZ"
+  const b = Math.asin(Math.max(-1, Math.min(1, r(0, 2))));
+  let a, c;
+  if (Math.abs(r(0, 2)) < 0.9999999) {
+    a = Math.atan2(-r(1, 2), r(2, 2));
+    c = Math.atan2(-r(0, 1), r(0, 0));
+  } else {
+    a = Math.atan2(r(2, 1), r(1, 1));
+    c = 0;
+  }
+  const cam = { euler_angles: [a, b, c].map(x => x / DEG2RAD) };
+  const center = t._center;
+  if (center0 == null || Math.hypot(...center.map((x, i) => x - center0[i])) > 1e-6 * radius0)
+    cam.center = [...center];
+  if (radius0 == null || Math.abs(1 / s - radius0) > 1e-6 * radius0) cam.radius = 1 / s;
+  const d = t.mapPoint(center).map(x => Math.abs(x) < 1e-9 ? 0 : x);
+  if (Math.hypot(...d) > 1e-6) cam.transformations = [{ type: 'move', dir: d, dist: 1 }];
+  return cam;
+}
+
+async function _copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}
+
+interactionHandlers.settings = function (engine, interaction, gui) {
+  const cfg = interaction.config;
+  const t0 = engine.camera.transform;
+  const snapshot = { mat: new Float64Array(t0._mat), center: [...t0._center] };
+  // the toolbar's reset view is the Draw camera also after a panel rebuild
+  const initialCamera = () => engine.toolbar?._initial ?? snapshot;
+
+  function setCamera(c) {
+    const t = engine.camera.transform;
+    t._mat = Float64Array.from(c.mat);
+    t._center = [...c.center];
+    engine.camera._notify();
+    engine._notifyCameraChanged?.(true, true);
+  }
+
+  function settings() {
+    const out = structuredClone(cfg.base || {});
+    const put = (path, v) => {
+      if (v === undefined) return;
+      const keys = Array.isArray(path) ? path : path.split('.');
+      let o = out;
+      for (const k of keys.slice(0, -1)) o = (o[k] ??= {});
+      if (v === null) delete o[keys[keys.length - 1]];
+      else o[keys[keys.length - 1]] = v;
+    };
+    for (const s of engine.panelStates || []) s.settings?.(put);
+    const t = engine.camera.transform, init = initialCamera();
+    if (!_deepEqual(Array.from(t._mat), Array.from(init.mat)) || !_deepEqual(t._center, init.center)) {
+      const cam = (out.camera ??= {});
+      for (const k of ['euler_angles', 'transformations', 'center', 'radius']) delete cam[k];
+      Object.assign(cam, _cameraSettings(t, cfg.center, cfg.radius));
+    }
+    const defaults = cfg.defaults || {};
+    for (const [section, values] of Object.entries(out)) {
+      for (const k of Object.keys(values))
+        if (_deepEqual(values[k], (defaults[section] || {})[k])) delete values[k];
+      if (!Object.keys(values).length) delete out[section];
+    }
+    return out;
+  }
+  engine.settingsDict = settings;
+  engine.settingsPython = () => {
+    const lines = Object.entries(settings()).map(([k, v]) => `    ${JSON.stringify(k)}: ${_pyRepr(v)},`);
+    return lines.length ? `settings={\n${lines.join('\n')}\n}` : 'settings={}';
+  };
+
+  const storageKey = () => 'webgpu-panel:' + (engine.panelStates || [])
+    .map(s => s.key + '=' + Object.keys(s.save()).join(',')).join('|');
+  function save() {
+    const t = engine.camera.transform;
+    const states = Object.fromEntries((engine.panelStates || []).map(s => [s.key, s.save()]));
+    const camera = { mat: Array.from(t._mat), center: [...t._center] };
+    try { localStorage.setItem(storageKey(), JSON.stringify({ states, camera })); }
+    catch (e) { console.warn('[settings] save failed:', e); }
+  }
+  function load() {
+    let data = null;
+    try { data = JSON.parse(localStorage.getItem(storageKey())); }
+    catch (e) { console.warn('[settings] load failed:', e); }
+    if (!data) return false;
+    for (const s of engine.panelStates || []) if (s.key in data.states) s.load(data.states[s.key]);
+    setCamera(data.camera);
+    return true;
+  }
+  function reset() {
+    for (const s of engine.panelStates || []) s.reset();
+    setCamera(initialCamera());
+  }
+  engine.panelSettings = { save, load, reset };
+
+  const folder = getOrCreateFolder(gui, cfg.label || 'Settings');
+  const copy = folder.addButton({ title: 'Copy as Python' });
+  let timer = null;
+  function flash(btn, title, text) {
+    btn.title = text;
+    clearTimeout(timer);
+    timer = setTimeout(() => { btn.title = title; }, 1500);
+  }
+  copy.on('click', async () => {
+    const text = engine.settingsPython();
+    const ok = await _copyText(text);
+    if (!ok) console.log(text);
+    flash(copy, 'Copy as Python', ok ? 'Copied' : 'Copy failed (see console)');
+  });
+  const actions = ['Save', 'Load', 'Reset'];
+  folder.addBlade({ view: 'buttongrid', size: [actions.length, 1], cells: (x) => ({ title: actions[x] }) })
+    .on('click', (ev) => {
+      const i = ev.index[0];
+      if (i === 0) { save(); flash(copy, 'Copy as Python', 'Saved'); }
+      else if (i === 1) { if (!load()) flash(copy, 'Copy as Python', 'Nothing saved'); }
+      else reset();
+    });
 };
 
 // ---------------------------------------------------------------------------
@@ -421,6 +643,7 @@ class Interactions {
     const expanded = this._expandedState();
     this.dispose();
     this.engine.guiFolders = {};
+    this.engine.panelStates = [];
     if (!interactions || interactions.length === 0) return;
     this._key = key;
 

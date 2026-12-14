@@ -266,7 +266,7 @@ class CoordinateAxes(MultipleRenderer):
 
         ids = [f"render_{o._id}{t}" for o in (self.arrows, self.labels) for t in ("", "_transparent")]
         return [gui_interaction(
-            "View", [Checkbox("axes", "Axes", default=True)],
+            "View", [Checkbox("axes", "Axes", default=True, setting="view.gizmo")],
             [Write([Target(i, dtype="pass_enable") for i in ids], expr="axes ? 1 : 0", trigger="axes")],
         )]
 

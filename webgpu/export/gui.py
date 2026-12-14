@@ -38,13 +38,17 @@ class VarTarget:
 class _Control:
     visible_if: str | None = field(default=None, kw_only=True)  # JS predicate over vars
     clears: str | None = field(default=None, kw_only=True)  # checkbox var a manual edit switches off
+    # ViewSettings path ("section.key" or a list of keys) the control reproduces in "Copy as Python"
+    setting: str | list | None = field(default=None, kw_only=True)
+    # JS expr over vars giving the setting value (default: the var), null removes it
+    setting_expr: str | None = field(default=None, kw_only=True)
 
     def initial(self):
         return self.default
 
     def _dict(self, kind, **opts):
         d = {"kind": kind, "var": self.var, "name": self.name or self.var, **opts}
-        for key in ("visible_if", "clears"):
+        for key in ("visible_if", "clears", "setting", "setting_expr"):
             if getattr(self, key) is not None:
                 d[key] = getattr(self, key)
         return d

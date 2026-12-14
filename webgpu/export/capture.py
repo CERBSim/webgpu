@@ -302,12 +302,13 @@ def _clipping_gui_interaction(buf_id, clip, bounding_box=None):
                 "action": -1,
             },
             "controls": [
-                {"kind": "checkbox", "var": "enabled", "name": "Enabled"},
+                {"kind": "checkbox", "var": "enabled", "name": "Enabled", "setting": "clipping.enable"},
                 {"kind": "buttons", "var": "action", "name": "Normal",
                  "options": ["X", "Y", "Z", "View", "Flip"]},
-                {"kind": "point3d", "var": "normal", "name": " ", "axis": {"min": -1, "max": 1, "step": 0.01}},
+                {"kind": "point3d", "var": "normal", "name": " ", "axis": {"min": -1, "max": 1, "step": 0.01},
+                 "setting": "clipping.normal"},
                 {"kind": "slider", "var": "offset", "name": "Offset", "min": -r, "max": r,
-                 "step": 10 ** math.floor(math.log10(r / 200))},
+                 "step": 10 ** math.floor(math.log10(r / 200)), "setting": "clipping.offset"},
             ],
             "writes": [
                 {
@@ -340,12 +341,15 @@ def _view_gui_interaction(scene, registry):
         buf_id = registry._buffers[key][0]
         for var, name, vmax, step in (("ambient", "Ambient", 1, 0.01), ("diffuse", "Diffuse", 1, 0.01),
                                       ("specular", "Specular", 1, 0.01), ("shininess", "Shininess", 128, 1)):
-            controls.append(Slider(var, name, default=float(getattr(light, var)), min=0, max=vmax, step=step))
+            controls.append(Slider(var, name, default=float(getattr(light, var)), min=0, max=vmax, step=step,
+                                   setting=f"light.{var}"))
             offset = getattr(LightUniforms, var).offset
             writes.append(Write([Target(buf_id, offset, "f32")], expr=var, trigger=var))
     bg = view.background
     controls += [
-        Checkbox("custom_background", "Background", default=bg is not None),
+        Checkbox("custom_background", "Background", default=bg is not None, setting="view.background",
+                 setting_expr="custom_background ? [background.r, background.g, background.b]"
+                              ".map(x => Math.round(x * 1000) / 1000) : null"),
         Color("background", "Color", default=tuple(bg[:3]) if bg is not None else (1.0, 1.0, 1.0),
               visible_if="custom_background"),
     ]
@@ -379,9 +383,11 @@ def _colormap_gui_interaction(buf_id, cmap, registry, colorbar=None):
         return [{"buffer_id": buf_id, "offset": offset, "dtype": dtype}]
 
     controls = [
-        {"kind": "checkbox", "var": "autoscale", "name": "Autoscale"},
-        {"kind": "number", "var": "min", "name": "Min", "step": step, "clears": "autoscale"},
-        {"kind": "number", "var": "max", "name": "Max", "step": step, "clears": "autoscale"},
+        {"kind": "checkbox", "var": "autoscale", "name": "Autoscale", "setting": "colormap.autoscale"},
+        {"kind": "number", "var": "min", "name": "Min", "step": step, "clears": "autoscale",
+         "setting": "colormap.min", "setting_expr": "autoscale ? null : min"},
+        {"kind": "number", "var": "max", "name": "Max", "step": step, "clears": "autoscale",
+         "setting": "colormap.max", "setting_expr": "autoscale ? null : max"},
     ]
     writes = [
         {"targets": target(0), "expr": "min", "trigger": "min"},
@@ -400,20 +406,24 @@ def _colormap_gui_interaction(buf_id, cmap, registry, colorbar=None):
         if name is None:
             tables.append(_resampled_colormap(cmap.colors, len(cmap.colors), w * h))
         # a custom colormap (list of colors) has no name to reproduce
+        known = json.dumps(names[:len(_colormaps)])
         controls.append({"kind": "dropdown", "var": "cmap", "name": "Colormap",
-                         "options": {n: i for i, n in enumerate(names)}})
+                         "options": {n: i for i, n in enumerate(names)},
+                         "setting": "colormap.colormap", "setting_expr": f"{known}[cmap]"})
         writes.append({"targets": [{"texture_id": tex[0], "width": w, "height": h}],
                        "expr": f"new Uint8Array({json.dumps(tables)}[cmap])", "trigger": "cmap"})
 
-    controls.append({"kind": "checkbox", "var": "discrete", "name": "Discrete"})
+    controls.append({"kind": "checkbox", "var": "discrete", "name": "Discrete", "setting": "colormap.discrete"})
     controls.append({"kind": "slider", "var": "ncolors", "name": "Colors", "min": 2, "max": 32,
-                     "step": 1, "visible_if": "discrete"})
+                     "step": 1, "visible_if": "discrete",
+                     "setting": "colormap.n_colors", "setting_expr": "Math.round(ncolors)"})
     if colorbar is not None:
         strip = f"render_{colorbar._strip._id}"
         writes.append({"targets": [{"buffer_id": strip, "dtype": "instance_count"}],
                        "expr": "2 * Math.round(ncolors)", "trigger": "ncolors"})
         vars["colorbar"] = True
-        controls.append({"kind": "checkbox", "var": "colorbar", "name": "Colorbar"})
+        controls.append({"kind": "checkbox", "var": "colorbar", "name": "Colorbar",
+                         "setting": "colormap.show_colorbar"})
         ids = [f"render_{o._id}{t}" for o in (colorbar._bg, colorbar._strip, colorbar._labels)
                for t in ("", "_transparent")]
         writes.append({"targets": [{"buffer_id": i, "dtype": "pass_enable"} for i in ids],
@@ -628,5 +638,26 @@ def _detect_interactions(scene, registry) -> list:
                 continue
             seen.add(key)
             deduped.append(inter)
+    settings = _settings_interaction(scene)
+    if settings is not None:
+        deduped.append(settings)
     return deduped
 
+
+def _settings_interaction(scene):
+    """Settings folder: "Copy as Python" (``settings={...}`` from the Draw settings, the panel
+    and the camera), save/load in localStorage, reset."""
+    settings = getattr(scene, "view_settings", None)
+    if settings is None:
+        return None
+    config = {
+        "label": "Settings",
+        "base": json.loads(json.dumps(settings.to_dict(), default=list)),
+        "defaults": json.loads(json.dumps(type(settings)().to_dict(only_changed=False), default=list)),
+    }
+    bbox = getattr(scene, "bounding_box", None)
+    if bbox is not None:
+        pmin, pmax = (np.asarray(p, dtype=float) for p in bbox)
+        config["center"] = (0.5 * (pmin + pmax)).tolist()
+        config["radius"] = float(0.5 * np.linalg.norm(pmax - pmin))
+    return Interaction(type="settings", buffer_id="", config=config)
