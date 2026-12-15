@@ -617,9 +617,13 @@ class TextureBinding(BaseBinding):
                     "multisamples": multisamples,
                 }
             },
-            resource=texture.createView(),
         )
         self.texture = texture
+
+    @property
+    def binding(self):
+        # view created only for a new bind group, createView is a round trip to the browser
+        return {"binding": self.nr, "resource": self.texture.createView()}
 
     def __eq__(self, other):
         if type(other) != type(self):
