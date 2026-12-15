@@ -100,6 +100,9 @@ class Colormap(BaseRenderer):
         self.maxval = maxval if maxval is not None else 1
         self.discrete = 0
         self.n_colors = n_colors
+        self.fixed_min = None  # bounds kept while autoscaling
+        self.fixed_max = None
+        self.autoscale_once = False  # stop autoscaling after the first frame
         self.uniforms = None
         self.sampler = None
         self._callbacks = []
@@ -127,6 +130,7 @@ class Colormap(BaseRenderer):
             self._needs_new_texture = False
 
     def set_colormap(self, colormap: list | str):
+        self.name = colormap if isinstance(colormap, str) else None
         if isinstance(colormap, str):
             if colormap in _colormaps:
                 colormap = _colormaps[colormap]
@@ -177,6 +181,9 @@ class Colormap(BaseRenderer):
 
         ts = getattr(self, '_autoscale_ts', None)
         if timestamp is not None and timestamp != ts:
+            if self.autoscale_once and ts is not None:
+                self.autoscale = False
+                return
             self._autoscale_ts = timestamp
             self._autoscale_min = 1e99
             self._autoscale_max = -1e99
@@ -185,6 +192,10 @@ class Colormap(BaseRenderer):
         clean_min, clean_max = _clean_autoscale_range(
             self._autoscale_min, self._autoscale_max
         )
+        if self.fixed_min is not None:
+            clean_min = self.fixed_min
+        if self.fixed_max is not None:
+            clean_max = self.fixed_max
         self.set_min_max(clean_min, clean_max, set_autoscale=False)
 
     def set_min_max(self, minval, maxval, set_autoscale=True):
@@ -254,11 +265,9 @@ class Colormap(BaseRenderer):
         device = get_device()
         # size kept here: texture.width/height are round trips to the browser
         if self.texture is None or self._texture_size != (w, h):
-            import os
-            extra = TextureUsage.COPY_SRC if os.environ.get("WEBGPU_EXPORTING") else 0
             self.texture = device.createTexture(
                 size=[w, h, 1],
-                usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | extra,
+                usage=TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST | TextureUsage.COPY_SRC,
                 format=TextureFormat.rgba8unorm,
                 dimension="2d",
                 label="colormap_texture",
@@ -300,6 +309,7 @@ class ColorbarStrip(Renderer):
 
 
 class Colorbar(MultipleRenderer):
+    n_ticks = 5
 
     def __init__(
         self,
@@ -327,6 +337,7 @@ class Colorbar(MultipleRenderer):
         self._bg.vertical = vertical
         self._strip = ColorbarStrip(lambda: self._get_all_bindings())
         self._labels = Labels([], [], font_size=14, h_align="center", v_align="top")
+        self._labels.min_chars = 12 * self.n_ticks
 
         super().__init__([self._bg, self._strip, self._labels])
         self.colormap._callbacks.append(self.set_needs_update)
@@ -426,7 +437,7 @@ class Colorbar(MultipleRenderer):
 
         self._strip.n_instances = 2 * self.colormap.n_colors
 
-        n_ticks = 5
+        n_ticks = self.n_ticks
         self._labels.labels = [
             format_number(
                 self.colormap.minval

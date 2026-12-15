@@ -8,6 +8,42 @@ const LIGHT_CLEAR_COLOR = Object.freeze({ r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
 const DARK_CLEAR_COLOR  = Object.freeze({ r: 0.8078, g: 0.8392, b: 0.8667, a: 1.0 });
 const LIGHT_CANVAS_BG = '#ffffff';
 const DARK_CANVAS_BG  = '#ced6dd';
+
+// Toolbar and panel (Tweakpane reads its --tp-* variables from any ancestor) follow the
+// notebook theme: the engine puts wgpu-light / wgpu-dark on the canvas parent.
+const _THEME_CSS = `
+.wgpu-dark {
+  --wgpu-button-bg: rgba(40, 41, 46, 0.75); --wgpu-button-fg: #e8e8ea;
+  --wgpu-button-hover: rgba(70, 72, 80, 0.9); --wgpu-button-shadow: none;
+  --wgpu-popup-bg: rgba(40, 41, 46, 0.85); --wgpu-page-bg: #ced6dd;
+}
+.wgpu-light {
+  --wgpu-button-bg: rgba(250, 250, 252, 0.85); --wgpu-button-fg: #3a3c44;
+  --wgpu-button-hover: rgba(222, 225, 232, 0.95); --wgpu-button-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12);
+  --wgpu-popup-bg: rgba(250, 250, 252, 0.92); --wgpu-page-bg: #fff;
+  --tp-base-background-color: hsl(230, 5%, 94%);
+  --tp-base-shadow-color: hsla(0, 0%, 0%, 0.15);
+  --tp-button-background-color: hsl(230, 7%, 78%);
+  --tp-button-background-color-active: hsl(230, 7%, 63%);
+  --tp-button-background-color-focus: hsl(230, 7%, 68%);
+  --tp-button-background-color-hover: hsl(230, 7%, 73%);
+  --tp-button-foreground-color: hsl(230, 10%, 25%);
+  --tp-container-background-color: hsla(230, 15%, 30%, 0.12);
+  --tp-container-background-color-active: hsla(230, 15%, 30%, 0.24);
+  --tp-container-background-color-focus: hsla(230, 15%, 30%, 0.20);
+  --tp-container-background-color-hover: hsla(230, 15%, 30%, 0.16);
+  --tp-container-foreground-color: hsl(230, 10%, 25%);
+  --tp-groove-foreground-color: hsla(230, 15%, 30%, 0.12);
+  --tp-input-background-color: hsla(230, 15%, 30%, 0.08);
+  --tp-input-background-color-active: hsla(230, 15%, 30%, 0.20);
+  --tp-input-background-color-focus: hsla(230, 15%, 30%, 0.16);
+  --tp-input-background-color-hover: hsla(230, 15%, 30%, 0.12);
+  --tp-input-foreground-color: hsl(230, 10%, 25%);
+  --tp-label-foreground-color: hsla(230, 10%, 25%, 0.75);
+  --tp-monitor-background-color: hsla(230, 15%, 30%, 0.08);
+  --tp-monitor-foreground-color: hsla(230, 10%, 25%, 0.6);
+}
+`;
 const LIGHT_LABEL_COLOR = Object.freeze([0.0, 0.0, 0.0]);
 const DARK_LABEL_COLOR  = Object.freeze([0.9, 0.9, 0.9]);
 const DEPTH_FORMAT = 'depth24plus';
@@ -424,7 +460,7 @@ class RenderEngine {
    *   render_passes:  ExportRenderPass[],
    *   compute_passes: ExportComputePass[],
    *   interactions?:  ExportInteraction[],
-   *   camera?: { matrix?, center?, buffer_id? },
+   *   camera?: { matrix?, center?, orthographic?, buffer_id? },
    *   light?:  { buffer_id?, data? },
    * }
    */
@@ -473,6 +509,7 @@ class RenderEngine {
       const c = this.scene.camera;
       if (c.matrix) this.camera.transform._mat = Float64Array.from(c.matrix);
       if (c.center) this.camera.transform._center = [...c.center];
+      this.camera.orthographic = !!c.orthographic;
     }
     this._updateCameraBuffer();
 
@@ -511,6 +548,7 @@ class RenderEngine {
     // Live-mode host callbacks (optional).
     this._onEvent = descriptor.on_event || null;
     this._onCameraChanged = descriptor.on_camera_changed || null;
+    this._toolbarEnabled = descriptor.toolbar !== false;
     // Host clear color [r,g,b,a] overriding the built-in light/dark color.
     this._clearColorOverride = descriptor.clear_color || null;
 
@@ -546,6 +584,7 @@ class RenderEngine {
       const c = this.scene.camera;
       if (c.matrix) this.camera.transform._mat = Float64Array.from(c.matrix);
       if (c.center) this.camera.transform._center = [...c.center];
+      this.camera.orthographic = !!c.orthographic;
     }
     this._updateCameraBuffer();
 
@@ -662,6 +701,7 @@ class RenderEngine {
       this._scheduleCameraSettle();
     });
     this.input = new InputHandler(canvas, this.camera, () => this.render());
+    this.input.ctrlGesture = (type, data) => this._clippingGesture(type, data);
     if (this._onEvent) {
       this.input.setEventSink((ev) => {
         try {
@@ -677,7 +717,7 @@ class RenderEngine {
       this.input.onGestureEnd = () => this._notifyCameraChanged(true, true);
     }
 
-    // --- Interactions (lil-gui) ---
+    // --- Interactions (Tweakpane) ---
     const guiContainerId = canvas.id.replace('canvas', 'lilgui');
     const guiContainer = document.getElementById(guiContainerId);
     this.interactions = new Interactions(this, guiContainer);
@@ -690,6 +730,12 @@ class RenderEngine {
       } catch (e) {
         console.warn('[engine] interactions setup failed:', e.message || e);
       }
+    }
+
+    const parent = canvas.parentElement;
+    if (this._toolbarEnabled !== false && parent && parent !== document.body) {
+      this.toolbar = new Toolbar(this, canvas);
+      if (this.input) this.input.onReset = () => this.toolbar.resetView();
     }
 
     // --- Resize handling ---
@@ -908,15 +954,12 @@ class RenderEngine {
     }
     // Re-setup interactions if they changed (e.g. new animation frames)
     if (interactions && this.interactions) {
-      if (this.interactions.gui) {
-        this.interactions.gui.destroy();
-        this.interactions.gui = null;
-      }
       try {
         await this.interactions.setup(this.scene.interactions);
       } catch (e) {
         console.warn('[engine] interactions setup in update() failed:', e.message || e);
       }
+      if (this.toolbar) this.toolbar.updatePanelButton();
     }
     // Reconcile the compute DAG with the new pass set (a renderer with a
     // compute pass was toggled on/off, e.g. clip vectors). Without this, a
@@ -1060,6 +1103,7 @@ class RenderEngine {
         this._onCameraChanged({
           matrix: Array.from(this.camera.transform._mat),
           center: Array.from(this.camera.transform._center),
+          orthographic: this.camera.orthographic,
           settled,
         });
       } catch (e) {
@@ -1542,6 +1586,88 @@ class RenderEngine {
     if (on) this._selectOff.delete(id); else this._selectOff.add(id);
   }
 
+  /**
+   * Ctrl gestures on the clipping plane of the panel's Clipping folder (as in ngsolve_gui):
+   * left drag rotates the normal in view space, right drag / wheel move the offset,
+   * double click centers the plane at the clicked point. False without that folder.
+   */
+  /** World direction pointing from the scene towards the viewer. */
+  viewDirection() {
+    const m = this.camera.transform._mat;
+    const d = [m[8], m[9], m[10]];
+    const l = Math.hypot(...d) || 1;
+    return { x: d[0] / l, y: d[1] / l, z: d[2] / l };
+  }
+
+  _clippingGesture(type, data) {
+    const clip = this.guiFolders && this.guiFolders['Clipping'];
+    if (!clip || !('normal' in clip.vars) || !('cx' in clip.vars)) return false;
+    const v = clip.vars;
+    const m = this.camera.transform._mat;
+    // world size of a unit in view space, scales the offset steps with the zoom
+    const r = 1 / (this.camera.transform._currentScale() || 1);
+    if (type === 'wheel') {
+      clip.set({ offset: v.offset + data.deltaY * 0.0005 * r });
+    } else if (type === 'drag') {
+      if (data.buttons & 2) clip.set({ offset: v.offset + data.dy * 0.0002 * r });
+      if (data.buttons & 1) {
+        const a = 0.3 * data.dy * DEG2RAD, b = 0.3 * data.dx * DEG2RAD;
+        const n = [v.normal.x, v.normal.y, v.normal.z];
+        // to view space, rotate like Transform.rotate(a, b), back with the transpose
+        let p = [0, 1, 2].map((i) => m[i * 4] * n[0] + m[i * 4 + 1] * n[1] + m[i * 4 + 2] * n[2]);
+        p = [Math.cos(b) * p[0] + Math.sin(b) * p[2], p[1], -Math.sin(b) * p[0] + Math.cos(b) * p[2]];
+        p = [p[0], Math.cos(a) * p[1] - Math.sin(a) * p[2], Math.sin(a) * p[1] + Math.cos(a) * p[2]];
+        const w = [0, 1, 2].map((j) => m[j] * p[0] + m[4 + j] * p[1] + m[8 + j] * p[2]);
+        const l = Math.hypot(...w) || 1;
+        clip.set({ normal: { x: w[0] / l, y: w[1] / l, z: w[2] / l } });
+      }
+    } else if (type === 'dblclick') {
+      this.pickPosition(data.x, data.y).then((pos) => {
+        if (pos) clip.set({ cx: pos[0], cy: pos[1], cz: pos[2], offset: 0 });
+      });
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  /** World position of the drawn surface under CSS pixel (x, y) of the canvas, or null. */
+  async pickPosition(x, y) {
+    if (!this.device || !this.camera._mvp || this._picking) return null;
+    const w = this.width, h = this.height;
+    const rect = this.canvas.getBoundingClientRect();
+    const px = Math.floor(x * w / rect.width), py = Math.floor(y * h / rect.height);
+    if (!w || !h || px < 0 || py < 0 || px >= w || py >= h) return null;
+    this._picking = true;
+    try {
+      const device = this.device;
+      if (!this._pickTex || this._pickTex.width !== w || this._pickTex.height !== h) {
+        if (this._pickTex) { this._pickTex.destroy(); this._pickDepth.destroy(); }
+        this._pickTex = device.createTexture({ size: [w, h], format: SELECT_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+        this._pickDepth = device.createTexture({ size: [w, h], format: DEPTH_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      }
+      this.renderSelectInto(this._pickTex, this._pickDepth);
+      const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: this._pickTex, origin: { x: px, y: py } },
+        { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+      device.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      const data = new Uint32Array(buf.getMappedRange().slice(0));
+      buf.destroy();
+      if (!data[0]) return null;
+      const z = new Float32Array(data.buffer)[1];
+      const inv = mat4Inv(this.camera._mvp);
+      const q = [2 * (px + 0.5) / w - 1, 1 - 2 * (py + 0.5) / h, z, 1];
+      const p = [0, 1, 2, 3].map((i) => inv[i * 4] * q[0] + inv[i * 4 + 1] * q[1] + inv[i * 4 + 2] * q[2] + inv[i * 4 + 3] * q[3]);
+      return [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+    } finally {
+      this._picking = false;
+    }
+  }
+
   renderSelectInto(colorTexture, depthTexture) {
     if (!this.device || !this.computeDAG) return;
     if (!colorTexture || !depthTexture) return;
@@ -1829,6 +1955,14 @@ class RenderEngine {
       const htmlTheme = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme;
       if (htmlTheme === 'dark') return true;
       if (htmlTheme === 'light') return false;
+      const body = document.body;
+      // JupyterLab / Notebook 7
+      const jp = body && body.dataset.jpThemeLight;
+      if (jp === 'true') return false;
+      if (jp === 'false') return true;
+      // VS Code notebook outputs
+      if (body && body.classList.contains('vscode-light')) return false;
+      if (body && (body.classList.contains('vscode-dark') || body.classList.contains('vscode-high-contrast'))) return true;
       // Fall back to OS-level preference
       return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     } catch {
@@ -1838,6 +1972,18 @@ class RenderEngine {
 
   _applyTheme() {
     const dark = this._isDarkMode();
+    this._dark = dark;
+    if (typeof document !== 'undefined' && !document.getElementById('wgpu-theme-style')) {
+      const style = document.createElement('style');
+      style.id = 'wgpu-theme-style';
+      style.textContent = _THEME_CSS;
+      document.head.appendChild(style);
+    }
+    const root = this.canvas && this.canvas.parentElement;
+    if (root && root !== document.body) {
+      root.classList.toggle('wgpu-dark', dark);
+      root.classList.toggle('wgpu-light', !dark);
+    }
     const ov = this._clearColorOverride;
     this.clearColor = ov
       ? { r: ov[0], g: ov[1], b: ov[2], a: ov.length > 3 ? ov[3] : 1.0 }
@@ -1879,9 +2025,11 @@ class RenderEngine {
     } else if (this._themeMediaQuery.addListener) {
       this._themeMediaQuery.addListener(this._onThemeChange);
     }
-    // Also observe data-theme attribute changes (e.g. pydata-sphinx-theme)
+    // Also observe page theme attributes (pydata-sphinx-theme, JupyterLab, VS Code)
     if (document.documentElement && typeof MutationObserver !== 'undefined') {
       this._themeAttrObserver = new MutationObserver(() => {
+        // body classes also change for other reasons (e.g. drag cursors)
+        if (this._isDarkMode() === this._dark) return;
         this._applyTheme();
         this.render();
       });
@@ -1889,6 +2037,12 @@ class RenderEngine {
         attributes: true,
         attributeFilter: ['data-theme'],
       });
+      if (document.body) {
+        this._themeAttrObserver.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['data-jp-theme-light', 'class'],
+        });
+      }
     }
   }
 
@@ -1914,6 +2068,8 @@ class RenderEngine {
     this._teardownThemeObserver();
     if (this.input) this.input.dispose();
     if (this.interactions) this.interactions.dispose();
+    if (this._pickTex) { this._pickTex.destroy(); this._pickDepth.destroy(); this._pickTex = null; }
+    if (this.toolbar) this.toolbar.dispose();
     if (this.depthTexture) this.depthTexture.destroy();
     if (this.msaaTexture) this.msaaTexture.destroy();
     // In live mode the host owns buffers/textures/samplers and the device.

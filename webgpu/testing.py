@@ -462,6 +462,8 @@ def _open_env(browser):
     platform.init = _orig_init
 
     # Patch _init_html — we create canvas elements ourselves
+    if wj._init_html is not _patched_init_html:
+        wj._original_init_html = wj._init_html
     wj._init_html = _patched_init_html
 
     # HTTP server for the test page

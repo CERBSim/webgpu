@@ -16,6 +16,11 @@ from .webgpu_api import *
 _id_counter = itertools.count()
 
 
+def _px(size, default):
+    """Pixel size for an offscreen canvas, CSS sizes ("100%") fall back to *default*."""
+    return default if isinstance(size, str) else size
+
+
 def _init_html(scene, width, height, flex=None):
     from IPython.display import HTML, display
 
@@ -26,10 +31,20 @@ def _init_html(scene, width, height, flex=None):
 
     id_ = f"__webgpu_{next(_id_counter)}_"
 
-    style = (
-        f"background-color: var(--webgpu-canvas-bg, #ffffff); width: min({width}px, 100%); max-width: 100%; "
-        f"height: auto; aspect-ratio: {width} / {height}; touch-action: none;"
-    )
+    if isinstance(width, str) or isinstance(height, str):
+        # CSS sizes like "100%" or "50vh"
+        css = lambda v: v if isinstance(v, str) else f"{v}px"
+        root_style = f"width: {css(width)}; height: {css(height)};"
+        style = (
+            "background-color: var(--webgpu-canvas-bg, #ffffff); width: 100%; height: 100%; "
+            "touch-action: none;"
+        )
+    else:
+        root_style = f"width: min({width}px, 100%);"
+        style = (
+            f"background-color: var(--webgpu-canvas-bg, #ffffff); width: min({width}px, 100%); max-width: 100%; "
+            f"height: auto; aspect-ratio: {width} / {height}; touch-action: none;"
+        )
     if flex is not None:
         style += f" flex: {flex};"
 
@@ -41,10 +56,11 @@ def _init_html(scene, width, height, flex=None):
               @media (prefers-color-scheme: dark) {{
                 #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
               }}
-              html[data-theme="dark"] #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
+              html[data-theme="dark"] #{id_}root, body[data-jp-theme-light="false"] #{id_}root,
+              body.vscode-dark #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
             </style>
             <div id='{id_}root'
-            style="position: relative; width: min({width}px, 100%); max-width: 100%; overflow: hidden;"
+            style="position: relative; {root_style} max-width: 100%; overflow: hidden;"
             >
                 <canvas
                     id='{id_}canvas'
@@ -105,6 +121,7 @@ def _DrawHTML(scene, width=640, height=600):
 
     from .engine import engine_js
 
+    width, height = _px(width, 800), _px(height, 600)
     scene, id_ = _init_html(scene, width, height)
 
     # Create a canvas in the headless Chrome DOM for GPU initialization.
@@ -149,6 +166,7 @@ def _DrawHTMLLazy(scene, width=640, height=600):
 
     from .engine import engine_js
 
+    width, height = _px(width, 800), _px(height, 600)
     if isinstance(scene, Renderer):
         scene = [scene]
     if isinstance(scene, list):
@@ -231,7 +249,8 @@ def _DrawHTMLLazy(scene, width=640, height=600):
       @media (prefers-color-scheme: dark) {{
         #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
       }}
-      html[data-theme="dark"] #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
+      html[data-theme="dark"] #{id_}root, body[data-jp-theme-light="false"] #{id_}root,
+              body.vscode-dark #{id_}root {{ --webgpu-canvas-bg: #ced6dd; }}
     </style>
     <div id='{id_}root'
          style="position: relative; width: min({width}px, 100%); max-width: 100%; overflow: hidden;"

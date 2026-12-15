@@ -261,6 +261,15 @@ class CoordinateAxes(MultipleRenderer):
     def get_bounding_box(self):
         return None
 
+    def get_export_interactions(self, options, buffer_registry):
+        from .export.gui import Checkbox, Target, Write, gui_interaction
+
+        ids = [f"render_{o._id}{t}" for o in (self.arrows, self.labels) for t in ("", "_transparent")]
+        return [gui_interaction(
+            "View", [Checkbox("axes", "Axes", default=True, setting="view.gizmo")],
+            [Write([Target(i, dtype="pass_enable") for i in ids], expr="axes ? 1 : 0", trigger="axes")],
+        )]
+
 
 class NavigationCube(MultipleRenderer):
     """Coloured orientation cube with edge wireframe and face labels."""

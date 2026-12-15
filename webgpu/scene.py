@@ -49,7 +49,7 @@ class Scene:
         """Create a scene from render objects and optional canvas/camera/light overrides.
 
         ``use_js_engine`` selects the backend (see :func:`set_default_use_js_engine`).
-        ``show_gui_controls`` toggles the JS engine's built-in lil-gui panel.
+        ``show_gui_controls`` toggles the JS engine's built-in GUI panel.
         """
         if id is None:
             import uuid
@@ -138,6 +138,16 @@ class Scene:
             from pathlib import Path
             Path(path).write_bytes(blob)
         return blob
+
+    def to_html(self, filename=None, title="WebGPU scene"):
+        """Standalone HTML page with the render engine and this scene, written to
+        *filename* if given. Needs an initialized scene."""
+        from .export.html import scene_html
+
+        page = scene_html(self.export(), title=title)
+        if filename:
+            pathlib.Path(filename).write_text(page)
+        return page
 
     def save_screenshot(self, filename: str, width=None, height=None, scale=None):
         """Save a screenshot of the current rendered frame to *filename*.
@@ -402,7 +412,7 @@ class Scene:
 
         buffers, textures, samplers, frame_buffers = build_live_resource_maps(registry)
 
-        # Empty interactions → JS engine builds no lil-gui panel.
+        # Empty interactions → JS engine builds no GUI panel.
         interactions = (
             [asdict(i) for i in export.interactions] if self._show_gui_controls else []
         )
@@ -434,6 +444,7 @@ class Scene:
             "render_passes":  [asdict(p) for p in export.render_passes],
             "compute_passes": [asdict(p) for p in export.compute_passes],
             "interactions":   interactions,
+            "toolbar": self._show_gui_controls,
             "camera": export.camera,
             "light":  export.light,
             "theme": export.theme,
@@ -1032,6 +1043,8 @@ class Scene:
         t = self.options.camera.transform
         t._mat = np.array(list(payload["matrix"]), dtype=float).reshape(4, 4)
         t._center = np.array(list(payload["center"]), dtype=float)
+        if payload.get("orthographic") is not None:
+            self.options.camera.orthographic = bool(payload["orthographic"])
         return True
 
     def _apply_camera_from_js(self, payload):

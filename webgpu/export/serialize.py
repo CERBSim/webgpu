@@ -73,6 +73,8 @@ def serialize_scene(scene) -> bytes:
             }
         )
 
+    # select shaders double the shader text; only the ctrl gestures of the Clipping folder pick
+    with_select = any(i.type == "gui" and i.config.get("label") == "Clipping" for i in scene.interactions)
     for rp in scene.render_passes:
         metadata["render_passes"].append(
             {
@@ -93,6 +95,8 @@ def serialize_scene(scene) -> bytes:
                 "vertex_buffers": rp.vertex_buffers,
                 "index_buffer_id": rp.index_buffer_id,
                 "index_format": rp.index_format,
+                **({"select_shader": rp.select_shader, "select_entry_point": rp.select_entry_point}
+                   if with_select and rp.select_shader else {}),
             }
         )
 
@@ -205,6 +209,8 @@ def deserialize_scene(blob: bytes):
             vertex_buffers=rp.get("vertex_buffers", []),
             index_buffer_id=rp.get("index_buffer_id"),
             index_format=rp.get("index_format", "uint32"),
+            select_shader=rp.get("select_shader"),
+            select_entry_point=rp.get("select_entry_point"),
         )
         for rp in metadata["render_passes"]
     ]

@@ -135,6 +135,49 @@ You can create your own ``GuiParam`` and attach it to a renderer:
    Draw([my_renderer])
 
 
+Low-level GUI interactions
+--------------------------
+
+For controls beyond ``GuiParam``, a renderer can return a ``gui`` interaction
+from ``get_export_interactions``. Controls bind to a ``vars`` dict, ``Write``
+entries map vars to buffer offsets (or to other vars via ``VarTarget``):
+
+.. code-block:: python
+
+   from webgpu.export.gui import (
+       gui_interaction, Button, Checkbox, Color, Interval, Monitor, Point3d,
+       Target, VarTarget, Write,
+   )
+
+   def get_export_interactions(self, options, registry):
+       bid = registry.register_buffer(self.param_buffer)
+       controls = [
+           Color("color", "Color", default=(1.0, 0.0, 0.0)),
+           Checkbox("use_range", "Use range"),
+           Interval("range", "Range", default=(0.0, 1.0), visible_if="use_range"),
+           Point3d("offset", "Offset", min=-1, max=1),
+           Button("reset", "Reset offset"),
+           Monitor("clicks", "Resets", digits=0),
+       ]
+       writes = [
+           Write([Target(bid, 0)], expr="new Float32Array([color.r, color.g, color.b, 1])",
+                 trigger="color"),
+           Write([Target(bid, 16)], expr="new Float32Array([offset.x, offset.y, offset.z])",
+                 trigger="offset"),
+           Write([VarTarget("offset")], value={"x": 0, "y": 0, "z": 0}, trigger="reset"),
+           Write([VarTarget("clicks")], expr="reset", trigger="reset"),
+       ]
+       return [gui_interaction("Demo", controls, writes)]
+
+Control kinds: ``Checkbox``, ``Slider``, ``Dropdown``, ``Button`` (var counts
+clicks), ``Interval`` (``{min, max}``), ``Point3d`` (``{x, y, z}``), ``Color``
+(``{r, g, b[, a]}`` in [0, 1]) and ``Monitor`` (read-only). Every control and
+the folder accept ``visible_if``, a JS expression over the vars. Writes with a
+``trigger`` run when that var changes (``"*"`` for any), also when the change
+comes from a ``VarTarget``; writes without a trigger run every frame while
+their ``when`` holds.
+
+
 How it works internally
 -----------------------
 
@@ -143,7 +186,7 @@ How it works internally
    by identity — same object = one control).
 3. Each ``GuiParam`` exports itself as an ``Interaction`` entry containing
    the control definition and write targets.
-4. The JavaScript engine creates a lil-gui control and executes the
+4. The JavaScript engine creates a Tweakpane control and executes the
    buffer writes on change.
 
 

@@ -127,6 +127,20 @@ class CameraUniforms(UniformBase):
         return model_view_proj, model_view
 
 
+def _axis_rotation(axis, angle):
+    """3x3 rotation by ``angle`` radians around ``axis`` (right-handed)."""
+    x, y, z = np.asarray(axis, dtype=float) / np.linalg.norm(axis)
+    c, s = np.cos(angle), np.sin(angle)
+    t = 1 - c
+    return np.array(
+        [
+            [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+        ]
+    )
+
+
 class Transform:
     """3D transform with translation/rotation/scale around a configurable center."""
 
@@ -140,15 +154,20 @@ class Transform:
         t._center = self._center.copy()
         return t
 
-    def init(self, pmin, pmax):
-        """Initialize the transform to frame the axis-aligned box [pmin, pmax]."""
-        center = 0.5 * (pmin + pmax)
+    def init(self, pmin, pmax, center=None, radius=None, default_rotation=True):
+        """Initialize the transform to frame the axis-aligned box [pmin, pmax].
+
+        ``center``/``radius`` override the box center and half diagonal.
+        ``default_rotation`` tilts 3D boxes, else the view looks onto the XY plane.
+        """
+        pmin, pmax = np.asarray(pmin, dtype=float), np.asarray(pmax, dtype=float)
+        center = 0.5 * (pmin + pmax) if center is None else np.asarray(center, dtype=float)
+        radius = 0.5 * np.linalg.norm(pmax - pmin) if radius is None else float(radius)
         self._center = center
-        scale = 2 / np.linalg.norm(pmax - pmin)
         self._mat = np.identity(4)
         self.translate(-center[0], -center[1], -center[2])
-        self.scale(scale)
-        if not (abs(pmin[2]) < 1e-12 and abs(pmax[2]) < 1e-12):
+        self.scale(1 / radius)
+        if default_rotation and not (abs(pmin[2]) < 1e-12 and abs(pmax[2]) < 1e-12):
             self.rotate(270, 0)
             self.rotate(0, -20)
             self.rotate(20, 0)
@@ -194,6 +213,29 @@ class Transform:
 
         with self._centering(center):
             self._mat = rotation_x @ rotation_y @ self._mat
+
+    def rotate_matrix(self, rotation, center=None):
+        """Apply a 3x3 rotation in view space around ``center`` (default: rotation center)."""
+        m = np.identity(4)
+        m[:3, :3] = rotation
+        with self._centering(center):
+            self._mat = m @ self._mat
+
+    def rotate_axis(self, axis, angle, center=None):
+        """Rotate by ``angle`` degrees around view-space ``axis`` ("x", "y", "z" or a vector)."""
+        if isinstance(axis, str):
+            axis = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[axis.lower()]
+        self.rotate_matrix(_axis_rotation(axis, np.radians(angle)), center)
+
+    def rotate_euler(self, angles, order="XYZ", center=None):
+        """Rotate by Euler angles (x, y, z) in degrees, ``order`` is the matrix product
+        sequence (three.js convention, as ngsolve webgui)."""
+        axes = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
+        angle = dict(zip("xyz", angles))
+        r = np.identity(3)
+        for axis in order.lower():
+            r = r @ _axis_rotation(axes[axis], np.radians(angle[axis]))
+        self.rotate_matrix(r, center)
 
     def set_center(self, center):
         center = np.array(center)

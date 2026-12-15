@@ -45,4 +45,4 @@ Prerequisites for the build host:
 
 The JavaScript engine embedded in the output supports camera interaction
 (rotate, pan, zoom) and, for scenes that include clipping or colormap
-uniforms, interactive GUI controls powered by lil-gui.
+uniforms, interactive GUI controls powered by Tweakpane.
