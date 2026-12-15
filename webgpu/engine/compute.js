@@ -100,8 +100,8 @@ class ComputeDAG {
     this._resizedBufferIds = new Set(); // buffer IDs that JS resized (Python refs are stale)
   }
 
-  addPass(id, { shader, bindings, workgroups, triggers, resetBuffers, indirectSetup, countThenFill, entryPoint }) {
-    this.passes.set(id, { shader, bindings, workgroups, triggers: triggers || [], resetBuffers: resetBuffers || [], indirectSetup: indirectSetup || null, countThenFill: countThenFill || null, entryPoint: entryPoint || 'main' });
+  addPass(id, { shader, bindings, workgroups, triggers, resetBuffers, indirectSetup, countThenFill, entryPoint, repeat }) {
+    this.passes.set(id, { shader, bindings, workgroups, triggers: triggers || [], resetBuffers: resetBuffers || [], indirectSetup: indirectSetup || null, countThenFill: countThenFill || null, entryPoint: entryPoint || 'main', repeat: repeat || 1 });
     this._checkCycles();
   }
 
@@ -153,7 +153,9 @@ class ComputeDAG {
       computePass.setPipeline(pipeline);
       computePass.setBindGroup(0, bindGroup);
       const [x, y, z] = pass.workgroups;
-      computePass.dispatchWorkgroups(x, y, z);
+      for (let r = 0; r < pass.repeat; r++) {
+        computePass.dispatchWorkgroups(x, y, z);
+      }
       computePass.end();
 
       // After dispatch: build drawIndirect args from atomic counter

@@ -50,6 +50,9 @@ class ExportComputePass:
     #                              #   positions/directions/values arrays)
     # }
     count_then_fill: dict | None = None
+    # dispatch this many times in a row, e.g. for iterations that have to stay
+    # short per dispatch (GPU watchdog)
+    repeat: int = 1
 
 
 @dataclass
@@ -136,6 +139,7 @@ class BufferRegistry:
         self._samplers = {}  # id(proxy) → (sampler_id, proxy)
         self._counter = 0
         self._data = {}  # buf_id → bytes
+        self._scratch = set()  # id(proxy) of buffers exported without data
         # When True, callers (renderers) should skip destroy/recreate tricks
         # that only make sense for the export blob (e.g. shrinking buffers so
         # the blob is small). The JS engine resizes them at runtime instead.
@@ -154,6 +158,10 @@ class BufferRegistry:
         if self._id_allocator is not None:
             return self._id_allocator.get(resource, prefix)
         return self._next_id(prefix)
+
+    def mark_scratch(self, buf):
+        """Buffer computed on the GPU, export its size only, not its data."""
+        self._scratch.add(id(buf))
 
     def register_buffer(self, buf, usage="storage"):
         """Register a buffer not reached via register_bindings (e.g. an indirect

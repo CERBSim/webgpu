@@ -161,6 +161,10 @@ async function probeDeviceByDrawingTriangle(device, context, format) {
   const remaining = () => Math.max(0, deadline - Date.now());
   const onUncaptured = (e) => { captured = captured || e.error; };
   device.addEventListener('uncapturederror', onUncaptured);
+  // a failed swapchain import can also just lose the device, which no error
+  // scope reports and which resolves onSubmittedWorkDone() anyway
+  let lost = null;
+  device.lost.then((info) => { lost = info; });
   device.pushErrorScope('out-of-memory');
   device.pushErrorScope('internal');
   device.pushErrorScope('validation');
@@ -210,6 +214,12 @@ async function probeDeviceByDrawingTriangle(device, context, format) {
     scoped.push(popped);
   }
   device.removeEventListener('uncapturederror', onUncaptured);
+  // the loss is reported shortly after the work is done
+  if (!lost) await raceWithTimeout(device.lost, Math.min(remaining(), 100));
+  if (lost) {
+    trail.push('lost');
+    return { ok: false, inconclusive: false, trail, error: new Error(`device lost: ${lost.message}`) };
+  }
   const err = captured || scoped.find(Boolean);
   if (err) {
     return { ok: false, inconclusive: !settled, trail,
@@ -628,6 +638,7 @@ class RenderEngine {
       triggers: cp.triggers,
       resetBuffers: cp.reset_buffers,
       entryPoint: cp.entry_point || 'main',
+      repeat: cp.repeat || 1,
       indirectSetup,
       countThenFill,
     };

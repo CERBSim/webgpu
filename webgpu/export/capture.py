@@ -228,7 +228,7 @@ def _finalize_registry(registry, live: bool = False):
     from ..utils import read_buffer, read_texture
 
     for buf_id, proxy, usage in registry._buffers.values():
-        if live:
+        if live or id(proxy) in registry._scratch:
             data = b''
         else:
             data = bytes(read_buffer(proxy))

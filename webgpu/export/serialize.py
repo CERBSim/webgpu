@@ -70,6 +70,7 @@ def serialize_scene(scene) -> bytes:
                 "entry_point": cp.entry_point,
                 "indirect_setup": cp.indirect_setup,
                 "count_then_fill": cp.count_then_fill,
+                "repeat": cp.repeat,
             }
         )
 
@@ -186,6 +187,7 @@ def deserialize_scene(blob: bytes):
             entry_point=cp.get("entry_point", "main"),
             indirect_setup=cp.get("indirect_setup"),
             count_then_fill=cp.get("count_then_fill"),
+            repeat=cp.get("repeat", 1),
         )
         for cp in metadata["compute_passes"]
     ]
