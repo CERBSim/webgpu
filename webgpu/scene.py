@@ -404,7 +404,7 @@ class Scene:
         from .export.capture import capture_scene_live, build_live_resource_maps
         from dataclasses import asdict
 
-        export, registry = capture_scene_live(self)
+        export, registry = capture_scene_live(self, interactions=self._show_gui_controls)
 
         # Keep the registry so render() can resolve host-written buffers (clip
         # plane, grid size, …) to engine ids for targeted compute re-triggers.
@@ -413,9 +413,7 @@ class Scene:
         buffers, textures, samplers, frame_buffers = build_live_resource_maps(registry)
 
         # Empty interactions → JS engine builds no GUI panel.
-        interactions = (
-            [asdict(i) for i in export.interactions] if self._show_gui_controls else []
-        )
+        interactions = [asdict(i) for i in export.interactions]
 
         # Input events are backpressured: the JS input handler keeps at most one
         # high-frequency move event in flight and waits for an explicit ack

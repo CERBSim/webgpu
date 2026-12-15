@@ -28,8 +28,9 @@ def capture_scene(scene, live: bool = False) -> ExportScene:
     return export
 
 
-def capture_scene_live(scene):
-    """Capture a Scene in live mode and return (ExportScene, BufferRegistry)."""
+def capture_scene_live(scene, interactions=True):
+    """Capture a Scene in live mode and return (ExportScene, BufferRegistry).
+    ``interactions=False`` skips the GUI panel interactions."""
     from .format import StableResourceIds
     # Persist the id allocator on the scene so resource ids stay stable across
     # the repeated live captures (a fresh registry per capture would otherwise
@@ -38,10 +39,10 @@ def capture_scene_live(scene):
     if alloc is None:
         alloc = StableResourceIds()
         scene._live_id_allocator = alloc
-    return _capture(scene, live=True, id_allocator=alloc)
+    return _capture(scene, live=True, id_allocator=alloc, interactions=interactions)
 
 
-def _capture(scene, live: bool, id_allocator=None):
+def _capture(scene, live: bool, id_allocator=None, interactions=True):
     from ..renderer import Renderer, MultipleRenderer
 
     registry = BufferRegistry(live=live, id_allocator=id_allocator)
@@ -70,7 +71,7 @@ def _capture(scene, live: bool, id_allocator=None):
         textures=registry.textures,
         compute_passes=compute_passes,
         render_passes=render_passes,
-        interactions=_detect_interactions(scene, registry),
+        interactions=_detect_interactions(scene, registry) if interactions else [],
         camera=_export_camera(options.camera, options, registry),
         light=_export_light(options.light, registry, live=live),
         theme=_export_theme(scene, registry),
@@ -557,6 +558,9 @@ def _detect_interactions(scene, registry) -> list:
     # own interactions after all GPU buffers have been registered.
     def _collect_from_renderers(obj):
         from ..renderer import Renderer, MultipleRenderer
+        if not obj.exportable:
+            # not captured, never updated
+            return
         if isinstance(obj, MultipleRenderer):
             interactions.extend(obj.get_export_interactions(scene.options, registry))
             for child in obj.render_objects:
