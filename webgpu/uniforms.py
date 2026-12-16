@@ -13,7 +13,6 @@ import ctypes as ct
 from .utils import (
     BaseBinding,
     UniformBinding,
-    device_available,
     get_device,
     mark_buffer_dirty,
 )
@@ -89,7 +88,7 @@ class UniformBase(ct.Structure):
             self.update_buffer()
 
     def update_buffer(self):
-        if self._buffer is None and not device_available():
+        if self._buffer is None:
             return
         self._ensure_buffer()
         data = bytes(self)
