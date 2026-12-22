@@ -520,6 +520,7 @@ class Scene:
                 "camera":         descriptor["camera"],
             }))
         self._installed_descriptor_sig = structural_sig
+        self._installed_active_set = frozenset(id(obj) for obj in self.render_objects if obj.active)
 
         # The engine has just rebuilt (and pruned) this.buffers to the current
         # set, so any resource whose Python wrapper was GC'd is no longer
@@ -903,7 +904,6 @@ class Scene:
                             obj._update_and_create_render_pipeline(self.options)
                     # _locked variant: we already hold _render_mutex here.
                     self._install_live_engine_locked()  # idempotent → engine.update()
-                    self._installed_active_set = active_ids
             engine = self._js_engine
             if engine is None:
                 return
