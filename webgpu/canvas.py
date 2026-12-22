@@ -256,6 +256,8 @@ class Canvas:
 
     def __init__(self, device, canvas, multisample_count=4):
         self._update_mutex = Lock()
+        self._resize_gen = 0  # a resize is dropped if a newer one started
+        self._html_size = None
         self.target_texture = None
         Canvas._owner_count += 1
         self._owner = f"{os.getpid()}-{Canvas._owner_count}"
@@ -336,6 +338,7 @@ class Canvas:
         self.width = self.height = 0  # disable rendering until resize is called
 
         with self._update_mutex:
+            self._resize_gen += 1
             if self.context is not None and self._owns_html_canvas():
                 self.context.unconfigure()
 
@@ -443,87 +446,89 @@ class Canvas:
 
     @debounce(5)
     def resize(self):
+        canvas = self.canvas
+        if canvas is None:
+            return
+        rect = canvas.getBoundingClientRect()
+        dpr = getattr(platform.js.window, 'devicePixelRatio', 1) or 1
+        width = round(rect.width * dpr)
+        height = round(rect.height * dpr)
+
         with self._update_mutex:
-            canvas = self.canvas
-            if canvas is None:
-                return
-            rect = canvas.getBoundingClientRect()
-            dpr = getattr(platform.js.window, 'devicePixelRatio', 1) or 1
-            width = round(rect.width * dpr)
-            height = round(rect.height * dpr)
-
-            if width == self.width and height == self.height:
-                for func in self._on_resize_callbacks:
-                    func()
+            if self.canvas is not canvas:
                 return False
+            self._resize_gen = gen = self._resize_gen + 1
+            # the html size differs if a resize to another size is dropped here
+            same = (width, height) == (self.width, self.height) == self._html_size
+            if not same:
+                if width == 0 or height == 0:
+                    self.height = 0
+                    self.width = 0
+                    self.destroy_textures()
+                    return False
 
-            if width == 0 or height == 0:
-                self.height = 0
-                self.width = 0
-                self._resize_gen = getattr(self, "_resize_gen", 0) + 1
-                self.destroy_textures()
-                return False
+                canvas.width = width
+                canvas.height = height
+                self._html_size = (width, height)
+                self.dpr = dpr
 
-            canvas.width = width
-            canvas.height = height
+        if same:
+            for func in self._on_resize_callbacks:
+                func()
+            return False
 
-            self.dpr = dpr
-            device = self.device
-            # Every create call is a round trip to js, which lets other events
-            # (another resize, a device reset) run in between; build the new
-            # set in locals and swap it in at once.
-            self._resize_gen = gen = getattr(self, "_resize_gen", 0) + 1
-
-            target = device.createTexture(
+        device = self.device
+        # Every create call is a round trip to js: build the new set outside
+        # the lock and swap it in at once, unless a newer resize came meanwhile.
+        target = device.createTexture(
+            size=[width, height, 1],
+            sampleCount=1,
+            format=self.format,
+            usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
+            label="target",
+        )
+        multisample = None
+        if self.multisample.count > 1:
+            multisample = device.createTexture(
                 size=[width, height, 1],
-                sampleCount=1,
-                format=self.format,
-                usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
-                label="target",
-            )
-            multisample = None
-            if self.multisample.count > 1:
-                multisample = device.createTexture(
-                    size=[width, height, 1],
-                    sampleCount=self.multisample.count,
-                    format=self.format,
-                    usage=TextureUsage.RENDER_ATTACHMENT,
-                    label="multisample",
-                )
-            depth = device.createTexture(
-                size=[width, height, 1],
-                format=self.depth_format,
-                usage=TextureUsage.RENDER_ATTACHMENT,
-                label="depth_texture",
                 sampleCount=self.multisample.count,
+                format=self.format,
+                usage=TextureUsage.RENDER_ATTACHMENT,
+                label="multisample",
             )
-            select = device.createTexture(
-                size=[width, height, 1],
-                format=self.select_format,
-                usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
-                label="select",
-            )
-            select_depth = device.createTexture(
-                size=[width, height, 1],
-                format=self.depth_format,
-                usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
-                label="select_depth",
-            )
-            textures = (target, multisample, depth, select, select_depth)
-            views = [t.createView() if t is not None else None for t in textures]
+        depth = device.createTexture(
+            size=[width, height, 1],
+            format=self.depth_format,
+            usage=TextureUsage.RENDER_ATTACHMENT,
+            label="depth_texture",
+            sampleCount=self.multisample.count,
+        )
+        select = device.createTexture(
+            size=[width, height, 1],
+            format=self.select_format,
+            usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
+            label="select",
+        )
+        select_depth = device.createTexture(
+            size=[width, height, 1],
+            format=self.depth_format,
+            usage=TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC,
+            label="select_depth",
+        )
+        textures = (target, multisample, depth, select, select_depth)
+        views = [t.createView() if t is not None else None for t in textures]
+
+        with self._update_mutex:
             if self._resize_gen != gen:
-                # a newer resize ran meanwhile and installed its own set
                 for t in textures:
                     if t is not None:
                         t.destroy()
                 return False
-
             self.destroy_textures()
             (self.target_texture, self.multisample_texture, self.depth_texture,
              self.select_texture, self.select_depth_texture) = textures
             (self.target_texture_view, self.multisample_texture_view, self.depth_texture_view,
              self.select_texture_view, self.select_depth_texture_view) = views
-
             self.width = width
             self.height = height
 
