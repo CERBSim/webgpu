@@ -502,6 +502,8 @@ class Scene:
             except Exception:
                 # Fallback: store the promise; render() will await/skip until ready.
                 self._js_engine = promise
+            if os.environ.get("WEBGPU_TESTING") and hasattr(self._js_engine, "enableHeadlessCapture"):
+                self._js_engine.enableHeadlessCapture()
         else:
             self._js_engine.update(platform.toJS({
                 "render_passes":  descriptor["render_passes"],
