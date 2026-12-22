@@ -4,6 +4,7 @@ import json
 import pathlib
 import threading
 from base64 import b64decode
+from contextlib import contextmanager
 
 from . import platform
 from .canvas import Canvas, debounce
@@ -81,6 +82,7 @@ class Scene:
         self._select_lock = threading.Lock()
         self._pending_select = None
         self._select_running = False
+        self._init_update_state()
         self._use_js_engine = (
             _default_use_js_engine if use_js_engine is None else bool(use_js_engine)
         )
@@ -119,6 +121,7 @@ class Scene:
         self._select_lock = threading.Lock()
         self._pending_select = None
         self._select_running = False
+        self._init_update_state()
         self._use_js_engine = state.get("use_js_engine", _default_use_js_engine)
         self._show_gui_controls = state.get("show_gui_controls", True)
         self._registry = None
@@ -229,7 +232,7 @@ class Scene:
 
         self._render_mutex = Lock(True) if is_pyodide else canvas._update_mutex
 
-        with self._render_mutex:
+        with self._building():
             self.options.timestamp = time.time()
             self.options.update_buffers()
             objs = [obj for obj in self.render_objects if obj.active]
@@ -257,12 +260,51 @@ class Scene:
 
             canvas.on_update_html_canvas(self.__on_update_html_canvas)
 
-        if not os.environ.get("WEBGPU_EXPORTING") and not os.environ.get("WEBGPU_TESTING"):
-            self._show_progress("Uploading data")
-            self._install_live_engine()
-        self._hide_progress()
+            if not os.environ.get("WEBGPU_EXPORTING") and not os.environ.get("WEBGPU_TESTING"):
+                self._show_progress("Uploading data")
+                self._install_live_engine_locked()
+            self._hide_progress()
+            self._wire_input(camera)
 
-        self._wire_input(camera)
+    def _init_update_state(self):
+        # held while the render objects or the engine are (re)built
+        self._update_lock = Lock(True)
+        self._ready = False
+        self._deferred = set()
+
+    @contextmanager
+    def _building(self):
+        """Rebuild under the update lock. Events meanwhile are only noted
+        (``_defer_if_building``) and handled once the build is finished."""
+        with self._update_lock:
+            self._ready = False
+            try:
+                yield
+            finally:
+                self._ready = True
+        deferred, self._deferred = self._deferred, set()
+        if deferred:
+            self._on_resize()
+        if "camera" in deferred:
+            self._on_camera_changed()
+        if "visible" in deferred:
+            self._on_visibility_changed(True)
+
+    def _defer_if_building(self, event="refresh"):
+        """True while a build runs: it handles the event when it is done."""
+        if self._ready:
+            return False
+        deferred = self._deferred
+        deferred.add(event)
+        if not self._ready:
+            return True
+        # the build finished in between and may have missed the event
+        deferred.discard(event)
+        return False
+
+    def invalidate_select(self):
+        """Mark the pick buffer stale (after a camera change)."""
+        self._select_buffer_valid = False
 
     def _show_progress(self, title, detail="", fraction=None):
         """Progress panel over the canvas, appears if the first render takes long."""
@@ -301,7 +343,7 @@ class Scene:
         The JS engine is installed again by the resize of the canvas."""
         if self.canvas is None or self._render_mutex is None:
             return
-        with self._render_mutex:
+        with self._building():
             self.options.timestamp = time.time()
             self.options.update_buffers()
             for obj in self.render_objects:
@@ -335,7 +377,7 @@ class Scene:
 
         self._render_mutex = Lock(True) if is_pyodide else canvas._update_mutex
 
-        with self._render_mutex:
+        with self._building():
             self.options.update_buffers()
 
             camera = self.options.camera
@@ -349,11 +391,10 @@ class Scene:
             canvas.on_visibility(self._on_visibility_changed)
             canvas.on_update_html_canvas(self.__on_update_html_canvas)
 
-        self._dispose_live_engine()
-        if not os.environ.get("WEBGPU_EXPORTING") and not os.environ.get("WEBGPU_TESTING"):
-            self._install_live_engine()
-
-        self._wire_input(camera)
+            self._dispose_live_engine()
+            if not os.environ.get("WEBGPU_EXPORTING") and not os.environ.get("WEBGPU_TESTING"):
+                self._install_live_engine_locked()
+            self._wire_input(camera)
 
     def _wire_input(self, camera):
         """Route input to the JS engine (camera owned in the browser, only
@@ -382,13 +423,11 @@ class Scene:
         Idempotent: safe to call again after pipelines change (rebuilds via
         ``engine.update`` if an engine is already installed).
         """
-        if self._render_mutex is None:
-            return self._install_live_engine_locked()
-        with self._render_mutex:
+        with self._building():
             return self._install_live_engine_locked()
 
     def _install_live_engine_locked(self):
-        """Caller must hold _render_mutex."""
+        """Caller must be in ``_building``."""
         if not self._use_js_engine:
             return
         if not hasattr(platform, 'js') or platform.js is None:
@@ -524,7 +563,7 @@ class Scene:
 
         # The engine has just rebuilt (and pruned) this.buffers to the current
         # set, so any resource whose Python wrapper was GC'd is no longer
-        # referenced by a frame — safe to free now. Runs under the render mutex
+        # referenced by a frame — safe to free now. Runs under the update lock
         # held by our caller (render()/init).
         flush_pending_destroys()
 
@@ -609,6 +648,9 @@ class Scene:
         if self.canvas is None or self.canvas.height == 0:
             return None
         objects = self.render_objects
+        # no picking while the objects are rebuilt
+        if not self._ready:
+            return None
 
         with self._render_mutex:
             canvas = self.canvas
@@ -704,7 +746,7 @@ class Scene:
                 have_select_callback = True
                 break
 
-        if not have_select_callback:
+        if not have_select_callback or not self._ready:
             return
 
         with self._render_mutex:
@@ -886,23 +928,25 @@ class Scene:
         if self.canvas is None or self.canvas.height == 0:
             return
 
+        if self._defer_if_building():
+            return
+
         if self._js_engine is not None:
-            with self._render_mutex:
-                self.options.update_buffers()
-                self._select_buffer_valid = False
-                any_dirty = any(
-                    obj.needs_update for obj in self.render_objects if obj.active
-                )
-                active_ids = frozenset(
-                    id(obj) for obj in self.render_objects if obj.active
-                )
-                if any_dirty or active_ids != getattr(self, "_installed_active_set", None):
+            self.options.update_buffers()
+            self._select_buffer_valid = False
+            any_dirty = any(
+                obj.needs_update for obj in self.render_objects if obj.active
+            )
+            active_ids = frozenset(
+                id(obj) for obj in self.render_objects if obj.active
+            )
+            if any_dirty or active_ids != getattr(self, "_installed_active_set", None):
+                with self._building():
                     if any_dirty:
                         self.options.timestamp = time.time()
                     for obj in self.render_objects:
                         if obj.active:
                             obj._update_and_create_render_pipeline(self.options)
-                    # _locked variant: we already hold _render_mutex here.
                     self._install_live_engine_locked()  # idempotent → engine.update()
             engine = self._js_engine
             if engine is None:
@@ -936,7 +980,8 @@ class Scene:
         if self._render_mutex is None:
             return
 
-        with self._render_mutex:
+        # the legacy path updates the render objects itself
+        with self._update_lock, self._render_mutex:
             if self.canvas is None or self.canvas.height == 0:
                 return
             self._render_objects(to_canvas=False)
@@ -965,7 +1010,7 @@ class Scene:
 
         if self._render_mutex is None:
             return
-        with self._render_mutex:
+        with self._update_lock, self._render_mutex:
             if self.canvas is not None:
                 self.options.camera.unregister_callbacks(self.input_handler)
                 self.options.camera.unregister_observer(self._on_camera_changed)
@@ -1005,10 +1050,11 @@ class Scene:
         # pushed when it gets visible again
         if not html_canvas.offsetWidth or not html_canvas.offsetHeight:
             return
+        if self._defer_if_building("camera"):
+            return
 
         if self._js_engine is not None:
-            with self._render_mutex:
-                self._select_buffer_valid = False
+            self._select_buffer_valid = False
             t = self.options.camera.transform
             center = t._center.tolist() if hasattr(t._center, "tolist") else list(t._center)
             try:
@@ -1021,9 +1067,8 @@ class Scene:
                 print(f"warning: js_engine.setCameraTransform() failed: {e}")
             return
 
-        with self._render_mutex:
-            self._select_buffer_valid = False
-            self.options.update_buffers()
+        self._select_buffer_valid = False
+        self.options.update_buffers()
         self.render()
 
     def _set_camera_transform_from_payload(self, payload):
@@ -1061,9 +1106,7 @@ class Scene:
                 pass
             if not self._set_camera_transform_from_payload(payload):
                 return
-            if self._render_mutex is not None:
-                with self._render_mutex:
-                    self._select_buffer_valid = False
+            self._select_buffer_valid = False
             if payload.get("settled"):
                 self._on_camera_settled()
             else:
@@ -1104,9 +1147,10 @@ class Scene:
 
     def _on_resize(self):
         """Called on canvas resize. Update camera uniforms (aspect ratio) and re-render."""
-        with self._render_mutex:
-            self._select_buffer_valid = False
-            self.options.update_buffers()
+        if self._defer_if_building():
+            return
+        self._select_buffer_valid = False
+        self.options.update_buffers()
         if self._js_engine is not None:
             try:
                 self._js_engine.handleResize()
@@ -1123,6 +1167,8 @@ class Scene:
         """Called by canvas IntersectionObserver when visibility changes."""
         camera = self.options.camera
         if visible:
+            if self._defer_if_building("visible"):
+                return
             camera.register_observer(self._on_camera_changed)
             self._wire_input(camera)
             self.options.update_buffers()
@@ -1130,5 +1176,6 @@ class Scene:
                 self._on_camera_changed()
             self.render()
         else:
+            self._deferred.discard("visible")
             camera.unregister_callbacks(self.input_handler)
             camera.unregister_observer(self._on_camera_changed)
