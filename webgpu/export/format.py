@@ -53,6 +53,9 @@ class ExportComputePass:
     # dispatch this many times in a row, e.g. for iterations that have to stay
     # short per dispatch (GPU watchdog)
     repeat: int = 1
+    # buffer_ids the pass writes: passes binding them run after it (capture adds
+    # the pass id to their triggers), not serialized
+    writes: list = field(default_factory=list)
 
 
 @dataclass

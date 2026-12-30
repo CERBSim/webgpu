@@ -58,6 +58,7 @@ def _capture(scene, live: bool, id_allocator=None, interactions=True):
             # exported to be switched on in the engine, the scene skipped its update
             obj._update_and_create_render_pipeline(options)
         _capture_renderer(obj, options, registry, render_passes, compute_passes)
+    _chain_writes(compute_passes)
 
     # Sort: opaque first, transparent second
     opaque = [p for p in render_passes if p.pass_type == "opaque"]
@@ -102,6 +103,15 @@ def build_live_resource_maps(registry: BufferRegistry):
     return buffers, textures, samplers, frame_buffers
 
 
+def _chain_writes(compute_passes):
+    """A pass writing a buffer triggers the passes binding it."""
+    for writer in compute_passes:
+        for p in compute_passes:
+            if p is not writer and writer.id not in p.triggers \
+                    and any(b in writer.writes for b in p.bindings.values()):
+                p.triggers.append(writer.id)
+
+
 def _capture_renderer(obj, options, registry, render_passes, compute_passes):
     """Recursively capture a renderer (handles MultipleRenderer)."""
     from ..renderer import Renderer, MultipleRenderer
@@ -122,6 +132,8 @@ def _capture_renderer(obj, options, registry, render_passes, compute_passes):
             # Compute passes first (may set up indirect buffers needed by descriptor)
             compute_passes.extend(obj.get_export_compute_passes(options, registry))
             _append(obj)
+        elif getattr(obj, "compute_only", False):
+            compute_passes.extend(obj.get_export_compute_passes(options, registry))
         # Also capture sub-renderers stored in gpu_objects (e.g. Colorbar's Labels)
         if hasattr(obj, 'gpu_objects'):
             for attr in obj.gpu_objects:

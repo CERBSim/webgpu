@@ -672,6 +672,11 @@ class RenderEngine {
     for (const id of [...this.computeDAG.passes.keys()]) {
       if (!want.has(id)) this.computeDAG.removePass(id);
     }
+    // Kept passes take the new triggers (a pass writing their inputs came or went).
+    for (const [id, cp] of want) {
+      const pass = this.computeDAG.passes.get(id);
+      if (pass) pass.triggers = cp.triggers || [];
+    }
     // Add passes that are new; init + trigger only those.
     const added = [...want].filter(([id]) => !this.computeDAG.passes.has(id));
     for (const [id, cp] of added) this.computeDAG.addPass(id, this._translateComputePass(cp));
